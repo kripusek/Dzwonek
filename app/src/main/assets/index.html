@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f7f6f0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/demo.js" defer></script>
+  <script src="/app.js" defer></script>
+  <title>Dzwonek</title>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><div class="brand-mark" aria-hidden="true"><span>k</span></div><div><strong>Dzwonek</strong><small>klient Synergii <b>od kripuska</b></small></div></div>
+    <div class="top-actions">
+      <button id="refresh" type="button" class="refresh" aria-label="Odśwież dziennik" hidden>↻</button>
+      <button id="account" type="button" class="account">Konto</button>
+    </div>
+  </header>
+  <main id="content" aria-label="Dziennik szkolny"></main>
+  <nav id="navigation" aria-label="Nawigacja">
+    <button type="button" data-tab="today" aria-current="page"><span aria-hidden="true">⌂</span>Dziś</button>
+    <button type="button" data-tab="plan"><span aria-hidden="true">▤</span>Plan</button>
+    <button type="button" data-tab="grades"><span aria-hidden="true">✦</span>Oceny</button>
+    <button type="button" data-tab="events"><span aria-hidden="true">◷</span>Terminy</button>
+    <button type="button" data-tab="mail"><span aria-hidden="true">✉</span>Skrzynka</button>
+  </nav>
+  <dialog id="details" aria-labelledby="detail-title">
+    <div class="dialog-head"><h2 id="detail-title"></h2><button id="close-dialog" type="button" class="icon-button" aria-label="Zamknij">×</button></div>
+    <div id="detail-content"></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
