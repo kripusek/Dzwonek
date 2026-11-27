@@ -36,14 +36,19 @@ final class SynergiaClient {
     private static final OkHttpClient HTTP = new OkHttpClient.Builder().followRedirects(false)
             .followSslRedirects(false).connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS).callTimeout(16, TimeUnit.SECONDS).build();
+    private static final OkHttpClient FILE_HTTP = HTTP.newBuilder().callTimeout(3, TimeUnit.MINUTES).build();
 
     record Result(int status, String text) {}
     private record Lookup(long readAt, JSONArray rows) {}
     static final class SignInRequired extends IOException {}
     static final class SectionUnavailable extends IOException {}
     private final Map<String, Lookup> lookups = new HashMap<>();
+    private final CookieManager cookies;
     private String principal = "";
     private long messagesSessionAt;
+    private JSONObject gradingSystem;
+
+    SynergiaClient(CookieManager cookies) { this.cookies = cookies; }
 
     static boolean trustedHost(String host) {
         return host != null && (host.equals(SYNERGIA) || host.equals(MESSAGES)
@@ -51,16 +56,48 @@ final class SynergiaClient {
                 || host.equals("konto.librus.pl") || host.equals("rodzina.librus.pl"));
     }
 
+    static void saveAttachment(CookieManager cookies, String address, android.content.ContentResolver resolver, android.net.Uri target) throws IOException {
+        HttpUrl url = HttpUrl.parse(address);
+        if (!"content".equals(target.getScheme())) throw new IOException("Invalid target");
+        for (int hop = 0; hop < 6; hop++) {
+            var request = authenticatedRequest(cookies, url);
+            try (var response = FILE_HTTP.newCall(request.build()).execute()) {
+                String next = response.header("Location");
+                if (response.isRedirect() && next != null) {
+                    url = url.resolve(next);
+                    continue;
+                }
+                var body = response.body();
+                if (!response.isSuccessful() || body == null || (body.contentType() != null
+                        && body.contentType().subtype().equalsIgnoreCase("html") && response.header("Content-Disposition") == null)) {
+                    throw new IOException("Attachment unavailable");
+                }
+                try (var input = body.byteStream(); var output = resolver.openOutputStream(target, "wt")) {
+                    if (output == null) throw new IOException("Destination unavailable");
+                    byte[] buffer = new byte[64 * 1024];
+                    int size;
+                    while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
+                }
+                return;
+            }
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private static Request.Builder authenticatedRequest(CookieManager cookies, HttpUrl url) throws IOException {
+        if (url == null || !url.isHttps() || url.port() != 443 || !trustedHost(url.host())
+                || !url.username().isEmpty() || !url.password().isEmpty()) throw new IOException("Invalid address");
+        var request = new Request.Builder().url(url).get();
+        String cookie = cookies.getCookie(url.toString());
+        if (cookie != null && !cookie.isBlank()) request.header("Cookie", cookie);
+        return request;
+    }
+
     private Result get(String address, boolean follow) throws IOException {
         HttpUrl url = HttpUrl.parse(address);
         for (int hop = 0; hop < 6; hop++) {
-            if (url == null || !url.isHttps() || url.port() != 443 || !trustedHost(url.host())
-                    || !url.username().isEmpty() || !url.password().isEmpty()) throw new IOException("Invalid address");
-            var request = new Request.Builder().url(url).get()
+            var request = authenticatedRequest(cookies, url)
                     .header("Accept", "application/json, text/html;q=0.8");
-            var cookies = CookieManager.getInstance();
-            var cookie = cookies.getCookie(url.toString());
-            if (cookie != null && !cookie.isBlank()) request.header("Cookie", cookie);
             try (var response = HTTP.newCall(request.build()).execute()) {
                 for (String value : response.headers("Set-Cookie")) cookies.setCookie(url.toString(), value);
                 String next = response.header("Location");
@@ -128,6 +165,7 @@ final class SynergiaClient {
         principal = "";
         lookups.clear();
         messagesSessionAt = 0;
+        gradingSystem = null;
     }
 
     private JSONArray lookup(String path, String key) {
@@ -174,6 +212,7 @@ final class SynergiaClient {
             return days;
         });
         section(data, old, health, "grades", () -> grades(subjects, users));
+        section(data, old, health, "gradingSystem", this::gradingSystem);
         section(data, old, health, "events", () -> events(subjects));
         section(data, old, health, "homework", () -> homework(subjects, users));
         section(data, old, health, "attendance", () -> attendance(subjects));
@@ -189,6 +228,28 @@ final class SynergiaClient {
     }
 
     interface ReadResource { Object read() throws Exception; }
+
+    JSONArray updates(String kind) throws Exception {
+        return switch (kind) {
+            case "grades" -> array("Grades", "Grades");
+            case "attendance" -> attendance(Map.of(), false);
+            case "events" -> array("HomeWorkAssignments", "HomeWorkAssignments");
+            case "notices" -> array("SchoolNotices", "SchoolNotices");
+            case "mail" -> mail();
+            default -> throw new SectionUnavailable();
+        };
+    }
+
+    static String updateKey(String kind, JSONObject item) {
+        return switch (kind) {
+            case "grades" -> value(item, "Id") + ":" + value(item, "Grade");
+            case "attendance" -> value(item, "id") + ":" + value(item, "label");
+            case "events" -> value(item, "Id") + ":" + value(item, "DueDate");
+            case "notices" -> value(item, "Id");
+            case "mail" -> flag(item, "unread") ? value(item, "id") : "";
+            default -> "";
+        };
+    }
 
     private void section(JSONObject data, JSONObject prior, JSONObject health, String key, ReadResource read) throws JSONException {
         try {
@@ -273,6 +334,7 @@ final class SynergiaClient {
             if (raw.isBlank()) continue;
             var item = new JSONObject().put("id", value(row, "Id")).put("value", raw)
                     .put("subject", subject(row, subjects)).put("category", value(category, "Name"))
+                    .put("categoryId", ref(row, "Category"))
                     .put("date", date(value(row, "AddDate"))).put("weight", value(category, "Weight"))
                     .put("counts", flag(category, "CountToTheAverage") && band.isEmpty())
                     .put("semester", value(row, "Semester")).put("type", band)
@@ -291,6 +353,17 @@ final class SynergiaClient {
             grades.put(item.put("comment", text.toString()));
         }
         return grades;
+    }
+
+    private JSONObject gradingSystem() throws Exception {
+        if (gradingSystem == null) {
+            var scale = object(get(API + "GradingSystem", false));
+            double plus = Math.abs(scale.optDouble("plusValue"));
+            double minus = Math.abs(scale.optDouble("minusValue"));
+            if (!Double.isFinite(plus) || !Double.isFinite(minus) || plus > 1 || minus > 1) throw new SectionUnavailable();
+            gradingSystem = new JSONObject().put("plus", plus).put("minus", minus).put("zero", flag(scale, "countZero"));
+        }
+        return gradingSystem;
     }
 
     private JSONArray events(Map<String, JSONObject> subjects) throws Exception {
@@ -327,6 +400,10 @@ final class SynergiaClient {
     }
 
     private JSONArray attendance(Map<String, JSONObject> subjects) throws Exception {
+        return attendance(subjects, true);
+    }
+
+    private JSONArray attendance(Map<String, JSONObject> subjects, boolean includePresence) throws Exception {
         var rows = array("Attendances", "Attendances");
         var lessons = index(lookup("Lessons", "Lessons"));
         var types = index(lookup("Attendances/Types", "Types"));
@@ -336,11 +413,16 @@ final class SynergiaClient {
             if (row == null) continue;
             var type = types.get(ref(row, "Type"));
             String label = value(type, "Name");
-            if (label.equalsIgnoreCase("Obecność")) continue;
+            String presence = value(type, "IsPresenceKind");
+            boolean categorized = presence.matches("(?i)true|false|0|1");
+            boolean present = flag(type, "IsPresenceKind");
+            boolean ordinary = label.equalsIgnoreCase("Obecność");
+            if (!includePresence && (ordinary || !categorized)) continue;
             entries.put(new JSONObject().put("id", value(row, "Id")).put("date", date(value(row, "Date")))
                     .put("period", value(row, "LessonNo")).put("subject", subject(lessons.get(ref(row, "Lesson")), subjects))
                     .put("label", label.isBlank() ? "Wpis frekwencji" : label)
-                    .put("absent", type != null && type.has("IsPresenceKind") && !flag(type, "IsPresenceKind")));
+                    .put("semester", value(row, "Semester")).put("ordinary", ordinary)
+                    .put("absent", categorized && !present).put("present", categorized ? present : JSONObject.NULL));
         }
         return entries;
     }

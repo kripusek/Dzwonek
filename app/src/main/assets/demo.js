@@ -29,6 +29,7 @@
     };
     return {
       student: {id:'demo', name:'Konto przykładowe'},
+      gradingSystem: {plus:.5, minus:.25, zero:false},
       lessons,
       grades: [
         {id:'d1', subject:'Matematyka', value:'5', category:'Praca klasowa', date:day(today,-1), weight:'3', counts:true, semester:'1', teacher:'Anna Nowak', comment:'Dobrze rozwiązane zadania.'},
@@ -47,8 +48,11 @@
         {id:'h2', title:'Powtórka z fotosyntezy', kind:'Zadanie domowe', subject:'Biologia', date:next(5), description:'Zadania 1–3 ze strony 42.'}
       ],
       attendance: [
-        {id:'a1', date:day(today,-2), subject:'Historia', period:'6', label:'Nieobecność usprawiedliwiona', absent:true},
-        {id:'a2', date:day(today,-5), subject:'Matematyka', period:'1', label:'Spóźnienie', absent:false}
+        {id:'a1', date:day(today,-12), subject:'Historia', period:'6', label:'Nieobecność usprawiedliwiona', absent:true, present:false, semester:'1'},
+        {id:'a2', date:day(today,-10), subject:'Matematyka', period:'1', label:'Spóźnienie', absent:false, present:true, semester:'1'},
+        ...Array.from({length:9}, (_, i) => ({id:'ob-'+i, date:day(today,-i-1),
+          subject:i < 5 ? 'Historia' : 'Matematyka', period:i < 5 ? '6' : '1', label:'Obecność', ordinary:true,
+          present:true, semester:'1'}))
       ],
       notes: [{id:'u1',title:'Pochwała',date:day(today,-3),teacher:'Anna Nowak',
         description:'Samodzielne przygotowanie materiałów do projektu.',sentiment:'positive'}],

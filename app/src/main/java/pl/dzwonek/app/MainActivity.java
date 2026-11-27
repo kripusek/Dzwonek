@@ -12,7 +12,6 @@ import android.os.Bundle;
 import android.provider.CalendarContract;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -35,17 +34,23 @@ public final class MainActivity extends Activity {
     private static final int LOGIN = 41;
     private static final int REMIND_PERMISSION = 42;
     private static final int SAVE_CALENDAR = 43;
+    private static final int UPDATE_PERMISSION = 44;
+    static final String OPEN_UPDATES = "pl.dzwonek.app.OPEN_UPDATES";
     private final java.util.concurrent.ExecutorService actions = Executors.newSingleThreadExecutor();
     private WebView browser;
-    private SchoolSession session;
+    private volatile SchoolSession session;
+    private SchoolProfiles profiles;
     private String pendingReminder;
     private long pendingTime;
     private boolean jumpToEvents;
     private byte[] pendingCalendar;
+    private boolean[] pendingUpdates;
+    private boolean signingOut;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        session = new SchoolSession(this);
+        profiles = new SchoolProfiles(this);
+        session = new SchoolSession(this, profiles.active());
         jumpToEvents = "pl.dzwonek.app.OPEN_EVENTS".equals(getIntent().getAction());
         if (state != null) pendingCalendar = state.getByteArray("pending-calendar");
         protectSchoolView();
@@ -74,19 +79,29 @@ public final class MainActivity extends Activity {
                 Uri url = request.getUrl();
                 if (!request.isForMainFrame() || !local(url)) return true;
                 switch (String.valueOf(url.getPath())) {
-                    case "/action/login" -> startActivityForResult(new Intent(MainActivity.this, LoginActivity.class), LOGIN);
-                    case "/action/messages" -> startActivity(new Intent(MainActivity.this, LoginActivity.class)
-                            .putExtra(LoginActivity.MESSAGES_ONLY, true));
+                    case "/action/login" -> login(session.slot);
+                    case "/action/add-profile" -> {
+                        String slot = profiles.free();
+                        if (slot != null) login(slot);
+                    }
+                    case "/action/profile" -> switchProfile(url.getQueryParameter("id"));
+                    case "/action/messages" -> openPortal("messages");
+                    case "/action/portal" -> openPortal(url.getQueryParameter("part"));
                     case "/action/logout" -> signOut();
-                    case "/action/reminder" -> withEvent(url.getQueryParameter("id"), MainActivity.this::reminder);
-                    case "/action/calendar" -> withEvent(url.getQueryParameter("id"), MainActivity.this::calendar);
-                    case "/action/ics" -> withEvent(url.getQueryParameter("id"), MainActivity.this::chooseCalendarFile);
+                    case "/action/updates" -> updateSettings();
+                    case "/action/reminder" -> withEvent(url, MainActivity.this::reminder);
+                    case "/action/content-reminder" -> remindAboutContent(url);
+                    case "/action/calendar" -> withEvent(url, MainActivity.this::calendar);
+                    case "/action/ics" -> withEvent(url, MainActivity.this::chooseCalendarFile);
                     case "/index.html" -> { return false; }
                 }
                 return true;
             }
 
-            @Override public void onPageFinished(WebView view, String url) { openEventsIfNeeded(); }
+            @Override public void onPageFinished(WebView view, String url) {
+                updateSystemTheme();
+                openEventsIfNeeded();
+            }
         });
         root.addView(browser, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
@@ -94,13 +109,18 @@ public final class MainActivity extends Activity {
     }
 
     private WebResourceResponse api(Uri url) {
+        var session = this.session;
         try {
             return payload(switch (String.valueOf(url.getPath())) {
-                case "/api/state" -> session.state();
+                case "/api/state" -> session.state().put("profiles", profiles.state());
                 case "/api/refresh" -> session.refresh();
                 case "/api/week" -> session.week(url.getQueryParameter("start"));
                 case "/api/message" -> session.message(url.getQueryParameter("id"));
                 case "/api/offline" -> session.setOffline("1".equals(url.getQueryParameter("enabled")));
+                case "/api/cancel-personal" -> {
+                    SchoolReminder.cancel(this, personalTag(url));
+                    yield new JSONObject().put("ok", true);
+                }
                 default -> error("missing");
             });
         } catch (SynergiaClient.SignInRequired error) {
@@ -127,29 +147,82 @@ public final class MainActivity extends Activity {
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
     }
 
+    private void openPortal(String section) {
+        if (!session.connected()) return;
+        String part = section == null ? "" : section;
+        if ("go".equals(part) || "official".equals(part)) {
+            boolean official = "official".equals(part);
+            Uri address = Uri.parse(official ? "https://play.google.com/store/apps/details?id=pl.librus.synergiaDru2"
+                    : "https://librusgo.pl/login");
+            try {
+                if (official) {
+                    var launch = getPackageManager().getLaunchIntentForPackage("pl.librus.synergiaDru2");
+                    if (launch != null) { startActivity(launch); return; }
+                }
+                startActivity(new Intent(Intent.ACTION_VIEW, address));
+            } catch (ActivityNotFoundException ignored) { toast("Brak aplikacji do otwarcia tego modułu."); }
+            return;
+        }
+        startActivity(new Intent(this, LoginActivity.class).putExtra(LoginActivity.SECTION, part).putExtra(LoginActivity.SLOT, session.slot));
+    }
+
+    private void login(String slot) {
+        startActivityForResult(new Intent(this, LoginActivity.class).putExtra(LoginActivity.SLOT, slot), LOGIN);
+    }
+
+    private void switchProfile(String slot) {
+        if (signingOut || !profiles.has(slot) || session.slot.equals(slot)) return;
+        var next = new SchoolSession(this, slot);
+        profiles.activate(slot, null);
+        session = next;
+        protectSchoolView();
+        browser.evaluateJavascript("window.onSchoolSignIn()", null);
+    }
+
     private void signOut() {
         new AlertDialog.Builder(this).setTitle("Odłączyć konto?")
                 .setMessage("Usunie to sesję Librusa i dane offline z Dzwonka.")
                 .setNegativeButton("Anuluj", null)
-                .setPositiveButton("Odłącz", (dialog, choice) -> actions.execute(() -> {
-                    session.signedOut();
-                    SchoolReminder.cancelAll(this);
-                    runOnUiThread(() -> CookieManager.getInstance().removeAllCookies(removed -> {
-                        CookieManager.getInstance().flush();
-                        if (isDestroyed()) return;
-                        protectSchoolView();
-                        browser.evaluateJavascript("window.onSchoolSignOut()", null);
-                    }));
-                })).show();
+                .setPositiveButton("Odłącz", (dialog, choice) -> {
+                    if (signingOut) return;
+                    signingOut = true;
+                    var old = session;
+                    SchoolUpdates.disable(this, old.slot);
+                    actions.execute(() -> {
+                        old.signedOut();
+                        SchoolReminder.cancelProfile(this, old.slot);
+                        runOnUiThread(() -> old.cookies.removeAllCookies(removed -> {
+                            old.cookies.flush();
+                            SchoolProfiles.clearPortalStorage(old.slot);
+                            profiles.forget(old.slot);
+                            signingOut = false;
+                            if (isDestroyed()) return;
+                            if (session == old && SchoolProfiles.extra(old.slot)) session = new SchoolSession(this, SchoolProfiles.DEFAULT);
+                            protectSchoolView();
+                            browser.evaluateJavascript("window.onSchoolSignOut(" + JSONObject.quote(old.slot) + ")", null);
+                        }));
+                    });
+                }).show();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        updateSystemTheme();
         if (browser != null) browser.evaluateJavascript("window.onDiaryResume && window.onDiaryResume()", null);
+    }
+
+    private void updateSystemTheme() {
+        int mode = getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        if (browser != null) browser.evaluateJavascript("window.onSystemTheme && window.onSystemTheme("
+                + (mode == android.content.res.Configuration.UI_MODE_NIGHT_YES) + ")", null);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (OPEN_UPDATES.equals(intent.getAction())) {
+            // Always preserve the profile currently visible unless the user switches in Konto.
+            browser.evaluateJavascript("window.onDiaryResume && window.onDiaryResume()", null);
+        }
         if ("pl.dzwonek.app.OPEN_EVENTS".equals(intent.getAction())) {
             jumpToEvents = true;
             openEventsIfNeeded();
@@ -162,15 +235,52 @@ public final class MainActivity extends Activity {
                 opened -> { if ("true".equals(opened)) jumpToEvents = false; });
     }
 
-    private void withEvent(String id, java.util.function.Consumer<SchoolSession.Event> action) {
+    private String personalTag(Uri uri) throws IOException {
+        String id = uri.getQueryParameter("id");
+        String profile = uri.getQueryParameter("profile");
+        if (id == null || !id.matches("p-[a-f0-9]{24}") || profile == null || profile.length() > 100) {
+            throw new IOException("Invalid personal event");
+        }
+        return SchoolReminder.tag("personal:" + profile, id);
+    }
+
+    private SchoolSession.Event personalEvent(Uri uri) throws IOException {
+        String date = uri.getQueryParameter("date");
+        String time = uri.getQueryParameter("time");
+        String title = uri.getQueryParameter("title");
+        if (title == null || title.isBlank() || title.length() > 140 || date == null
+                || !date.matches("(19|20|21)\\d{2}-\\d{2}-\\d{2}") || time == null
+                || !(time.isEmpty() || time.matches("\\d{2}:\\d{2}"))) throw new IOException("Invalid personal event details");
+        return new SchoolSession.Event(personalTag(uri), title, java.time.LocalDate.parse(date),
+                time.isEmpty() ? null : java.time.LocalTime.parse(time), "");
+    }
+
+    private void withEvent(Uri uri, java.util.function.Consumer<SchoolSession.Event> action) {
+        var current = session;
         actions.execute(() -> {
             try {
-                var event = session.event(id);
-                runOnUiThread(() -> { if (!isDestroyed()) action.accept(event); });
+                String id = uri.getQueryParameter("id");
+                var event = id != null && id.startsWith("p-") ? personalEvent(uri) : current.event(id);
+                runOnUiThread(() -> { if (!isDestroyed() && session == current) action.accept(event); });
             } catch (Exception ignored) {
                 runOnUiThread(() -> { if (!isDestroyed()) toast("Ten termin jest niedostępny."); });
             }
         });
+    }
+
+    private void remindAboutContent(Uri uri) {
+        if (!session.connected()) return;
+        String kind = uri.getQueryParameter("kind");
+        String id = uri.getQueryParameter("id");
+        if (!("mail".equals(kind) || "notice".equals(kind)) || id == null || !id.matches("[a-zA-Z0-9_-]{1,120}")) return;
+        var event = new SchoolSession.Event(SchoolReminder.tag(session.slot + ":" + kind, id),
+                "Informacja szkolna", java.time.LocalDate.now(SynergiaClient.POLAND), null, "");
+        if (!SchoolReminder.active(this, event.tag())) { customReminder(event); return; }
+        new AlertDialog.Builder(this).setTitle("Przypomnienie")
+                .setItems(new String[]{"Zmień datę i godzinę", "Usuń przypomnienie"}, (dialog, index) -> {
+                    if (index == 0) customReminder(event);
+                    else { SchoolReminder.cancel(this, event.tag()); toast("Usunięto przypomnienie."); }
+                }).setNegativeButton("Anuluj", null).show();
     }
 
     private void calendar(SchoolSession.Event event) {
@@ -212,21 +322,64 @@ public final class MainActivity extends Activity {
         addReminderTime(labels, times, event.time() == null ? "W dniu terminu o 07:00" : "Godzinę wcześniej",
                 SchoolReminder.when(event.date(), event.time(), false), now);
         if (SchoolReminder.active(this, event.tag())) { labels.add("Usuń przypomnienie"); times.add(0L); }
-        if (times.isEmpty()) { toast("Nie ma już przyszłego terminu przypomnienia."); return; }
+        labels.add("Wybierz datę i godzinę");
+        times.add(-1L);
         new AlertDialog.Builder(this).setTitle("Przypomnienie")
                 .setItems(labels.toArray(new String[0]), (dialog, index) -> {
                     long at = times.get(index);
-                    if (at == 0) {
+                    if (at == -1) {
+                        customReminder(event);
+                    } else if (at == 0) {
                         SchoolReminder.cancel(this, event.tag());
                         toast("Usunięto przypomnienie.");
-                    } else if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(SchoolReminder.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
-                        pendingReminder = event.tag();
-                        pendingTime = at;
-                        requestPermissions(new String[]{SchoolReminder.PERMISSION}, REMIND_PERMISSION);
-                    } else {
-                        schedule(event.tag(), at);
-                    }
+                    } else requestReminder(event.tag(), at);
                 }).setNegativeButton("Anuluj", null).show();
+    }
+
+    private void customReminder(SchoolSession.Event event) {
+        var now = java.time.ZonedDateTime.now(SynergiaClient.POLAND);
+        new android.app.DatePickerDialog(this, (picker, year, month, date) ->
+                new android.app.TimePickerDialog(this, (clock, hour, minute) -> {
+                    long at = java.time.LocalDate.of(year, month + 1, date).atTime(hour, minute)
+                            .atZone(SynergiaClient.POLAND).toInstant().toEpochMilli();
+                    if (at <= System.currentTimeMillis()) toast("Wybierz przyszłą datę i godzinę.");
+                    else requestReminder(event.tag(), at);
+                }, now.getHour(), now.getMinute(), true).show(), now.getYear(), now.getMonthValue() - 1, now.getDayOfMonth()).show();
+    }
+
+    private void requestReminder(String tag, long at) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(SchoolReminder.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+            pendingReminder = tag;
+            pendingTime = at;
+            requestPermissions(new String[]{SchoolReminder.PERMISSION}, REMIND_PERMISSION);
+        } else schedule(tag, at);
+    }
+
+    private void updateSettings() {
+        if (!session.connected()) return;
+        String slot = session.slot;
+        boolean[] selected = SchoolUpdates.settings(this, slot);
+        var labels = java.util.Arrays.copyOf(SchoolUpdates.LABELS, selected.length);
+        labels[labels.length - 1] = "Cisza dla aktualizacji od 22:00 do 07:00";
+        new AlertDialog.Builder(this).setTitle("Aktualizacje dziennika")
+                .setMultiChoiceItems(labels, selected, (dialog, index, checked) -> selected[index] = checked)
+                .setNegativeButton("Anuluj", null)
+                .setPositiveButton("Zapisz", (dialog, which) -> {
+                    if (!session.slot.equals(slot)) return;
+                    boolean any = false;
+                    for (int i = 0; i < SchoolUpdates.KINDS.length; i++) any |= selected[i];
+                    if (any && Build.VERSION.SDK_INT >= 33
+                            && checkSelfPermission(SchoolReminder.PERMISSION) != PackageManager.PERMISSION_GRANTED) {
+                        pendingUpdates = selected;
+                        requestPermissions(new String[]{SchoolReminder.PERMISSION}, UPDATE_PERMISSION);
+                    } else configureUpdates(selected, any);
+                }).show();
+    }
+
+    private void configureUpdates(boolean[] selected, boolean active) {
+        if (active && !SchoolReminder.allowed(this)) { toast("Włącz powiadomienia Dzwonka w ustawieniach Androida."); return; }
+        if (!SchoolUpdates.configure(this, session.slot, selected)) { toast("Nie udało się zaplanować aktualizacji."); return; }
+        toast(active ? "Włączono okresowe sprawdzanie dziennika." : "Wyłączono okresowe sprawdzanie dziennika.");
     }
 
     private void addReminderTime(java.util.List<String> labels, java.util.List<Long> times, String label, long at, long now) {
@@ -238,7 +391,7 @@ public final class MainActivity extends Activity {
     private void schedule(String tag, long at) {
         if (!SchoolReminder.allowed(this)) { toast("Włącz powiadomienia Dzwonka w ustawieniach Androida."); return; }
         try {
-            SchoolReminder.schedule(this, tag, at);
+            SchoolReminder.schedule(this, tag, at, session.slot);
             toast("Ustawiono przypomnienie.");
         } catch (RuntimeException error) {
             toast("Nie udało się ustawić przypomnienia.");
@@ -247,6 +400,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
+        if (request == UPDATE_PERMISSION && pendingUpdates != null) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) configureUpdates(pendingUpdates, true);
+            else toast("Powiadomienia Dzwonka są wyłączone.");
+            pendingUpdates = null;
+            return;
+        }
         if (request != REMIND_PERMISSION || pendingReminder == null) return;
         if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) schedule(pendingReminder, pendingTime);
         else toast("Powiadomienia Dzwonka są wyłączone.");
@@ -277,11 +436,16 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (request != LOGIN || result != RESULT_OK) return;
+        if (request != LOGIN || result != RESULT_OK || data == null) return;
+        String slot = data.getStringExtra(LoginActivity.SLOT);
+        if (!profiles.has(slot) && (!SchoolProfiles.extra(slot) || !slot.equals(profiles.free()))) return;
+        var next = session.slot.equals(slot) ? session : new SchoolSession(this, slot);
         actions.execute(() -> {
-            session.signedIn();
+            next.signedIn();
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
+                profiles.activate(slot, data.getStringExtra(LoginActivity.LABEL));
+                session = next;
                 protectSchoolView();
                 browser.evaluateJavascript("window.onSchoolSignIn()", null);
             });

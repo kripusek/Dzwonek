@@ -61,14 +61,16 @@ public final class SchoolReminder extends BroadcastReceiver {
         return prefs(context).getLong(tag, 0) > System.currentTimeMillis();
     }
 
-    static void schedule(Context context, String tag, long at) {
+    static void schedule(Context context, String tag, long at, String slot) {
         if (at <= System.currentTimeMillis()) throw new IllegalArgumentException("Reminder time has passed");
+        if (!owners(context).edit().putString(tag, slot).commit()) throw new IllegalStateException("Could not save reminder owner");
         if (!prefs(context).edit().putLong(tag, at).commit()) throw new IllegalStateException("Could not save reminder");
         arm(context, tag, at);
     }
 
     static void cancel(Context context, String tag) {
         prefs(context).edit().remove(tag).apply();
+        owners(context).edit().remove(tag).apply();
         PendingIntent pending = PendingIntent.getBroadcast(context, 0, alarmIntent(context, tag),
                 PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
         if (pending != null) {
@@ -78,9 +80,14 @@ public final class SchoolReminder extends BroadcastReceiver {
         context.getSystemService(NotificationManager.class).cancel(tag, 1);
     }
 
-    static void cancelAll(Context context) {
-        for (String key : prefs(context).getAll().keySet()) cancel(context, key);
-        context.getSystemService(NotificationManager.class).cancelAll();
+    private static SharedPreferences owners(Context context) {
+        return context.getSharedPreferences("reminder-owners", Context.MODE_PRIVATE);
+    }
+
+    static void cancelProfile(Context context, String slot) {
+        for (String key : prefs(context).getAll().keySet()) {
+            if (slot.equals(owners(context).getString(key, SchoolProfiles.DEFAULT))) cancel(context, key);
+        }
     }
 
     private static void arm(Context context, String tag, long at) {
@@ -114,7 +121,7 @@ public final class SchoolReminder extends BroadcastReceiver {
         var notification = new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle("Przypomnienie z Dzwonka")
-                .setContentText("Zajrzyj do szkolnych terminów.")
+                .setContentText("Sprawdź w Dzwonku przypomnienie o informacji szkolnej.")
                 .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build();
         if (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED) {
             notifications.notify(tag, 1, notification);

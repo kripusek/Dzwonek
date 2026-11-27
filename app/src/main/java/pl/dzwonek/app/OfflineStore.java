@@ -22,8 +22,9 @@ final class OfflineStore {
     private static final String ALIAS = "pl.dzwonek.app.offline.v1";
     private final AtomicFile file;
 
-    OfflineStore(Context context) {
-        file = new AtomicFile(new File(context.getNoBackupFilesDir(), "school-view.bin"));
+    OfflineStore(Context context, String slot) {
+        String filename = SchoolProfiles.DEFAULT.equals(slot) ? "school-view.bin" : "school-view-" + slot + ".bin";
+        file = new AtomicFile(new File(context.getNoBackupFilesDir(), filename));
     }
 
     JSONObject read() {

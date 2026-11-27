@@ -28,6 +28,11 @@
   let gradeSemester = '', lastAttemptAt = 0;
   let modalVersion = 0, toastTimer, revision = 0;
   let completed = new Set();
+  let personal = [], goals = {}, pinned = new Set();
+  let profileSlot = 'default', profiles = null;
+  let timelineFilter = 'all', termWeek = '', attendancePeriod = 'all', attendanceSubject = '';
+  let averageSubject = '';
+  let deskOffset = 0;
 
   function node(tag, text = '', className = '') {
     const el = document.createElement(tag);
@@ -59,18 +64,48 @@
   function hasDay(date) { return Object.prototype.hasOwnProperty.call(data?.lessons || {}, date); }
 
   function taskStorage() {
-    return connected ? 'school:done:' + text(data?.student?.id) : 'demo:done';
+    if (!connected) return 'demo:done';
+    return 'school:done:' + (profileSlot === 'default' ? '' : profileSlot + ':') + text(data?.student?.id);
   }
+
+  const eventProfile = () => connected ? profileSlot + ':' + text(data?.student?.id) : '';
 
   function loadTasks() {
     try {
       const saved = JSON.parse(localStorage.getItem(taskStorage()) || '[]');
       completed = new Set(Array.isArray(saved) ? saved.filter(id => typeof id === 'string') : []);
     } catch { completed = new Set(); }
+    personal = stored('events', []);
+    goals = stored('goals', {});
+    pinned = new Set(stored('pins', []));
   }
 
   function saveTasks() {
     try { localStorage.setItem(taskStorage(), JSON.stringify([...completed])); } catch { /* optional */ }
+  }
+
+  function stored(key, fallback, scoped = true) {
+    try { return JSON.parse(localStorage.getItem(scoped ? taskStorage() + ':' + key : key)) ?? fallback; }
+    catch { return fallback; }
+  }
+
+  function store(key, value, scoped = true) {
+    try { localStorage.setItem(scoped ? taskStorage() + ':' + key : key, JSON.stringify(value)); return true; }
+    catch { toast('Nie udało się zapisać ustawienia.'); return false; }
+  }
+
+  function selectField(title, options, current, change, parent = view) {
+    const label = node('label', '', 'field');
+    const control = node('select');
+    for (const [value, name] of options) {
+      const option = node('option', name);
+      option.value = value;
+      control.append(option);
+    }
+    control.value = current;
+    control.addEventListener('change', () => change(control.value));
+    label.append(node('span', title), control);
+    parent.append(label);
   }
 
   function toast(message) {
@@ -177,7 +212,7 @@
     render();
   }
 
-  function lessonItem(lesson, date) {
+  function lessonItem(lesson, date, index) {
     const status = lesson.status === 'changed' ? 'Zastępstwo' : lesson.status === 'canceled' ? 'Odwołana' : '';
     return entry({ title:lesson.name, meta:join([lesson.to && 'do ' + lesson.to, lesson.room && 'sala ' + lesson.room, lesson.teacher]),
       badge:lesson.from || lesson.period || '—', kind:'time', warm:!!status, tag:status,
@@ -187,6 +222,12 @@
         line(join([lesson.room && 'Sala ' + lesson.room, lesson.teacher]));
         if (status) details.append(node('p', status, 'notice'));
         body(lesson.note);
+        if (connected) {
+          if (lesson.status !== 'canceled' && date >= today && Number.isInteger(index)) {
+            details.append(link('Przypomnienie', '/action/reminder?id=l-' + date + '-' + index, 'secondary'));
+          }
+          details.append(portalLink('Materiały do lekcji w Synergii'));
+        }
       } });
   }
 
@@ -233,6 +274,12 @@
       mailbox = 'inbox'; unreadOnly = true; setTab('mail');
     }));
     view.append(tiles);
+    section('Biurko');
+    view.append(toggleGroup([['0','Dziś'],['1','Jutro']], String(deskOffset), value => { deskOffset = Number(value); render(); }, 'Dzień na biurku'));
+    const deskDay = day(today, deskOffset);
+    const lessons = data.lessons?.[deskDay] || [];
+    stack(lessons.map((lesson,index) => lessonItem(lesson,deskDay,index)), hasDay(deskDay) ? 'Brak lekcji.' : 'Brak dostępnego planu na ten dzień.');
+    stack(allEvents().filter(item => item.date === deskDay).map(eventItem), '');
     section('Najbliższe terminy', button('Wszystkie ›', () => { eventMode = 'all'; setTab('events'); }, 'text-button'));
     if (!upcoming.length) health('events');
     stack(upcoming.slice(0, 3).map(eventItem), 'Brak nadchodzących terminów w dostępnych danych.');
@@ -286,7 +333,7 @@
       const classes = data.lessons?.[date] || [];
       if (planMode === 'week' && !classes.length && date !== today && isoDate(date).getUTCDay() % 6 === 0) continue;
       section(upperFirst(formatted(date, longDateFormatter)), null, planMode === 'week');
-      stack(classes.map(lesson => lessonItem(lesson,date)), hasDay(date) ? 'Brak lekcji.' : 'Plan jeszcze niedostępny.');
+      stack(classes.map((lesson,index) => lessonItem(lesson,date,index)), hasDay(date) ? 'Brak lekcji.' : 'Plan jeszcze niedostępny.');
     }
     if (week !== mondayOf(today)) view.append(button('Wróć do bieżącego tygodnia', () => {
       week = mondayOf(today); selected = today; weekError = ''; render(); maybeWeek();
@@ -332,12 +379,100 @@
       } });
   }
 
+  const metric = new Intl.NumberFormat('pl-PL', { maximumFractionDigits:2 });
+  const weightOf = value => value !== '' && value != null ? Number(String(value).replace(',', '.')) : NaN;
+  const categoryKey = grade => 'category:' + (grade.categoryId || grade.category || 'Bez kategorii');
+
+  function gradeNumber(grade) {
+    const scale = data?.gradingSystem;
+    const match = /^([0-6])([+−-])?$/.exec(text(grade.value).trim());
+    if (!match) return NaN;
+    const value = Number(match[1]);
+    if (!value && (!scale?.zero || match[2])) return NaN;
+    if (!match[2]) return value;
+    if (!scale) return NaN;
+    return value + (match[2] === '+' ? scale.plus : -scale.minus);
+  }
+
+  function average(grades, weights, weighted = true) {
+    let total = 0, count = 0, weightSum = 0;
+    for (const grade of grades) {
+      if (!grade.counts) continue;
+      const value = gradeNumber(grade);
+      const weight = weighted ? weightOf(weights?.[categoryKey(grade)] ?? grade.weight) : 1;
+      if (!Number.isFinite(value) || !Number.isFinite(weight) || weight <= 0) continue;
+      total += value * weight;
+      weightSum += weight;
+      count++;
+    }
+    return {value:weightSum ? total / weightSum : NaN, count};
+  }
+
   function estimated(grades) {
-    const valid = grades.filter(g => g.counts && /^[1-6]$/.test(g.value) && Number(String(g.weight).replace(',', '.')) > 0);
-    if (!valid.length) return '';
-    let total = 0, weightSum = 0;
-    for (const g of valid) { const w = Number(String(g.weight).replace(',', '.')); total += Number(g.value) * w; weightSum += w; }
-    return new Intl.NumberFormat('pl-PL', { maximumFractionDigits:2 }).format(total / weightSum);
+    const result = average(grades);
+    return result.count ? metric.format(result.value) : '';
+  }
+
+  function overviewAverage(grades) {
+    const subjects = [...new Set(grades.map(grade => grade.subject).filter(Boolean))].sort((a,b) => a.localeCompare(b,'pl'));
+    selectField('Przedmiot w kalkulatorze', [['','Wszystkie przedmioty'], ...subjects.map(subject => [subject, subject])],
+      subjects.includes(averageSubject) ? averageSubject : '', value => { averageSubject = value; render(); });
+    const selected = grades.filter(grade => !subjects.includes(averageSubject) || averageSubject === grade.subject);
+    const weights = stored('weights', {});
+    const groups = new Map();
+    for (const grade of selected) {
+      if (grade.counts && Number.isFinite(gradeNumber(grade)) && !groups.has(categoryKey(grade))) {
+        groups.set(categoryKey(grade), grade);
+      }
+    }
+    const output = node('div', '', 'stack');
+    output.setAttribute('aria-live','polite');
+    view.append(output);
+    function show() {
+      output.replaceChildren();
+      const names = subjects.includes(averageSubject) ? [averageSubject] : subjects;
+      for (const name of names) {
+        const list = selected.filter(grade => grade.subject === name);
+        const simple = average(list, null, false);
+        const weighted = average(list, weights);
+        if (!simple.count && !weighted.count) continue;
+        output.append(entry({title:name, meta:'Prosta ' + (simple.count ? metric.format(simple.value) : '—')
+          + ' · Ważona ' + (weighted.count ? metric.format(weighted.value) : '—') + ' · ' + simple.count + ' ocen'}));
+      }
+      if (!output.childNodes.length) output.append(node('p','Brak ocen do obliczenia średniej.','empty'));
+    }
+    show();
+    view.append(node('p', data?.gradingSystem ? 'Plusy i minusy są przeliczane według skali szkoły.'
+      : 'W tej sesji skala szkoły jest niedostępna. Średnia obejmuje pełne oceny liczbowe.', 'block-note'));
+    if (!groups.size) return;
+    const form = node('form', '', 'goal-card');
+    form.append(node('h2','Wagi kategorii'),node('p','Puste pole przywraca wagę z dziennika. Waga 0 pomija kategorię w średniej ważonej.'));
+    for (const [key, grade] of groups) {
+      const label = node('label', '', 'field');
+      const input = node('input');
+      input.type = 'text';
+      input.inputMode = 'decimal';
+      input.maxLength = 7;
+      input.placeholder = Number.isFinite(weightOf(grade.weight)) ? grade.weight : 'Waga niedostępna';
+      input.value = weights[key] ?? '';
+      input.addEventListener('input', () => {
+        const value = input.value.trim();
+        if (value && !/^\d{1,4}([.,]\d{1,2})?$/.test(value)) {
+          input.setCustomValidity('Wpisz nieujemną wagę, np. 1 lub 1,5.');
+          input.reportValidity();
+          return;
+        }
+        input.setCustomValidity('');
+        if (value) weights[key] = value;
+        else delete weights[key];
+        store('weights', weights);
+        show();
+      });
+      label.append(node('span', grade.category || 'Bez kategorii'), input);
+      form.append(label);
+    }
+    form.addEventListener('submit', event => event.preventDefault());
+    view.append(form);
   }
 
   function searchBox(placeholder, value, change) {
@@ -351,23 +486,62 @@
   }
 
   const lowercase = s => text(s).toLocaleLowerCase('pl');
+
+  function attendancePage() {
+    health('attendance');
+    const marks = rows('attendance').filter(mark => mark.date && mark.date <= today)
+      .sort((a,b) => text(b.date).localeCompare(text(a.date)));
+    const semesters = [...new Set(marks.map(mark => mark.semester).filter(value => value === '1' || value === '2'))].sort();
+    const periods = [['all','Wszystkie wpisy'], ...semesters.map(value => ['s'+value, 'Semestr '+value]),
+      ['30','Ostatnie 30 dni'],['7','Ostatnie 7 dni']];
+    if (!periods.some(([id]) => id === attendancePeriod)) attendancePeriod = 'all';
+    selectField('Okres frekwencji', periods, attendancePeriod, value => { attendancePeriod = value; render(); });
+    const period = marks.filter(mark => attendancePeriod === 'all' || (attendancePeriod.startsWith('s')
+      ? mark.semester === attendancePeriod.slice(1) : mark.date >= day(today, 1 - Number(attendancePeriod))));
+    const subjects = [...new Set(period.map(mark => mark.subject).filter(Boolean))].sort((a,b) => a.localeCompare(b,'pl'));
+    if (!subjects.includes(attendanceSubject)) attendanceSubject = '';
+    selectField('Przedmiot', [['','Wszystkie przedmioty'], ...subjects.map(subject => [subject, subject])],
+      attendanceSubject, value => { attendanceSubject = value; render(); });
+    const selection = period.filter(mark => !attendanceSubject || mark.subject === attendanceSubject);
+    const summary = list => {
+      const present = list.filter(mark => mark.present === true).length;
+      const absent = list.filter(mark => mark.present === false || mark.absent).length;
+      const unknown = list.filter(mark => typeof mark.present !== 'boolean' && !mark.absent).length;
+      return {present, absent, unknown, percentage:present && !unknown ? metric.format(present * 100 / (present + absent)) + '%' : ''};
+    };
+    const totals = summary(selection);
+    if (selection.length) {
+      section(attendanceSubject || 'Podsumowanie frekwencji');
+      view.append(node('p', join([totals.percentage && 'Frekwencja ' + totals.percentage,
+        'Obecności ' + totals.present,'Nieobecności ' + totals.absent, totals.unknown && 'Bez klasyfikacji ' + totals.unknown]), 'notice'));
+      if (!totals.percentage) view.append(node('p','Brakuje zarejestrowanych obecności lub typów wpisów. Procent jest niedostępny.', 'block-note'));
+    }
+    if (!attendanceSubject && subjects.length) {
+      section('Frekwencja według przedmiotu');
+      const groups = new Map(subjects.map(subject => [subject, []]));
+      for (const mark of period) groups.get(mark.subject)?.push(mark);
+      stack(subjects.map(title => {
+        const result = summary(groups.get(title));
+        return entry({title, meta:'Obecności ' + result.present + ' · Nieobecności ' + result.absent,
+          tag:result.percentage || 'Brak %', action:() => { attendanceSubject = title; render(); }});
+      }), '');
+    }
+    if (selection.length) view.append(node('p','Procent dotyczy zapisanych wpisów. Typy obecności i nieobecności pochodzą z ustawień szkoły.', 'block-note'));
+    if (connected) view.append(portalLink('e-Usprawiedliwienia', 'excuses'));
+    section('Nieobecności i inne wpisy');
+    stack(selection.filter(mark => !mark.ordinary).map(mark => entry({
+      title:mark.label, meta:join([mark.subject, formatted(mark.date), mark.period && 'lekcja ' + mark.period]),
+      badge:mark.absent ? '–' : '◷', warm:mark.absent
+    })), 'Brak nieobecności lub innych wpisów w tym okresie.');
+  }
+
   function gradesPage() {
     page('Oceny', 'Wyniki i frekwencja');
     globalStatus();
-    view.append(toggleGroup([['recent','Ostatnie'],['subjects','Przedmioty'],['attendance','Frekwencja'],['notes','Uwagi']], gradeMode,
+    view.append(toggleGroup([['recent','Ostatnie'],['subjects','Przedmioty'],['average','Średnie'],['attendance','Frekwencja'],['notes','Uwagi']], gradeMode,
       mode => { gradeMode = mode; render(); }, 'Sekcje ocen'));
     if (gradeMode === 'attendance') {
-      health('attendance');
-      const marks = [...rows('attendance')].sort((a,b) => text(b.date).localeCompare(text(a.date)));
-      if (marks.length) {
-        const begin = day(today, -29);
-        const recent = marks.filter(mark => mark.date >= begin && mark.date <= today);
-        const absences = recent.filter(mark => mark.absent).length;
-        const late = recent.filter(mark => !mark.absent && lowercase(mark.label).includes('spóź')).length;
-        view.append(node('p', absences + ' nieobecności · ' + late + ' spóźnień w ostatnich 30 dniach', 'notice'));
-      }
-      stack(marks.map(mark => entry({title:mark.label, meta:join([mark.subject, formatted(mark.date), mark.period && 'lekcja ' + mark.period]),
-        badge:mark.absent ? '–' : '◷', warm:mark.absent})), 'Brak nieobecności lub innych wpisów w dostępnych danych.');
+      attendancePage();
       return;
     }
     if (gradeMode === 'notes') {
@@ -386,11 +560,12 @@
     const semesters = [...new Set(rows('grades').map(g => text(g.semester)).filter(value => value === '1' || value === '2'))].sort();
     if (semesters.length > 1) view.append(toggleGroup([['','Cały rok'], ...semesters.map(value => [value, 'Semestr ' + value])],
       gradeSemester, value => { gradeSemester = value; render(); }, 'Semestr'));
+    const relevant = sortedGrades().filter(g => !gradeSemester || semesters.length < 2 || gradeSemester === g.semester);
+    if (gradeMode === 'average') { overviewAverage(relevant); return; }
     const output = node('div');
     const produce = () => {
       output.replaceChildren();
-      const match = sortedGrades().filter(g => (!gradeSemester || semesters.length < 2 || gradeSemester === g.semester)
-        && lowercase(join([g.subject,g.category,g.value])).includes(lowercase(gradeQuery).trim()));
+      const match = relevant.filter(g => lowercase(join([g.subject,g.category,g.value])).includes(lowercase(gradeQuery).trim()));
       if (gradeMode === 'recent' || !match.length) {
         stack(match.map(gradeItem), 'Brak pasujących ocen.', output);
         return;
@@ -409,16 +584,59 @@
         output.append(bar);
         stack(grades.map(gradeItem), '', output);
       }
-      if (match.some(g => g.counts)) output.append(node('p','Średnia orientacyjna obejmuje pełne oceny od 1 do 6 z podaną wagą.','block-note'));
+      if (match.some(g => g.counts)) output.append(node('p','Średnia jest orientacyjna i uwzględnia dostępne wagi.', 'block-note'));
     };
     view.append(searchBox('Szukaj przedmiotu lub oceny', gradeQuery, value => { gradeQuery = value; produce(); }), output);
     produce();
   }
 
-  const allEvents = () => [...rows('events'), ...rows('homework')].filter(row => row.date)
+  const allEvents = () => [...rows('events'), ...rows('homework'), ...personal].filter(row => row.date)
     .sort((a,b) => (a.date + text(a.time)).localeCompare(b.date + text(b.time)));
   const testEvent = row => /(sprawdzian|kartkówk|praca klasowa|test|egzamin)/i.test(join([row.kind,row.title,row.description]));
   const isHomework = row => text(row.id).startsWith('h');
+  const isPersonal = row => text(row.id).startsWith('p-');
+  function personalEvent(existing) {
+    open(existing ? 'Edytuj wydarzenie' : 'Nowe wydarzenie');
+    const form = node('form', '', 'event-form');
+    const fields = {};
+    for (const [key, label, type, limit] of [['title','Tytuł','text',140],['date','Data','date'],['time','Godzina','time'],['description','Opis','textarea',600]]) {
+      const wrap = node('label', '', 'field');
+      const input = node(type === 'textarea' ? 'textarea' : 'input');
+      if (type !== 'textarea') input.type = type;
+      if (limit) input.maxLength = limit;
+      input.required = key === 'title' || key === 'date';
+      if (key === 'date') { input.min = '1900-01-01'; input.max = '2199-12-31'; }
+      input.value = existing?.[key] || (key === 'date' ? today : '');
+      wrap.append(node('span', label), input);
+      form.append(wrap);
+      fields[key] = input;
+    }
+    const submit = node('button', 'Zapisz wydarzenie', 'primary');
+    submit.type = 'submit';
+    form.append(submit);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const title = fields.title.value.trim();
+      if (!title) { fields.title.focus(); return; }
+      const row = {id:existing?.id || 'p-' + [...crypto.getRandomValues(new Uint8Array(12))].map(v => v.toString(16).padStart(2,'0')).join(''),
+        kind:'Własne', title, date:fields.date.value, time:fields.time.value, description:fields.description.value.trim()};
+      const updated = [...personal.filter(item => item.id !== row.id), row];
+      if (!store('events', updated)) return;
+      if (native && existing && (existing.date !== row.date || existing.time !== row.time)) cancelPersonalReminder(row.id);
+      personal = updated;
+      eventMode = 'own';
+      termWeek = '';
+      if (row.date < today) futureOnly = false;
+      setTab('events');
+      toast('Zapisano wydarzenie na telefonie.');
+    });
+    details.append(form);
+  }
+
+  function cancelPersonalReminder(id) {
+    call('/api/cancel-personal?' + new URLSearchParams({id, profile:eventProfile()}))
+      .catch(() => toast('Nie udało się usunąć przypomnienia.'));
+  }
   function eventItem(event) {
     const done = completed.has(event.id);
     const title = event.title || event.kind || 'Termin';
@@ -432,12 +650,27 @@
           if (done) completed.delete(event.id); else completed.add(event.id);
           saveTasks(); dialog.close(); render(); toast(done ? 'Cofnięto oznaczenie.' : 'Oznaczono w Dzwonku.');
         }, 'primary'));
-        if (connected) {
+        if (isPersonal(event)) {
+          details.append(button('Edytuj', () => personalEvent(event)));
+          details.append(button('Usuń', () => {
+            open('Usunąć wydarzenie?');
+            line(title);
+            details.append(button('Usuń wydarzenie', () => {
+              const updated = personal.filter(row => row.id !== event.id);
+              if (!store('events', updated)) return;
+              if (native) cancelPersonalReminder(event.id);
+              personal = updated;
+              dialog.close(); render();
+            }, 'primary'), button('Anuluj', () => dialog.close()));
+          }));
+        } else if (isHomework(event) && connected) details.append(portalLink('Załączniki i oddanie zadania w Synergii'));
+        if (connected || native && isPersonal(event)) {
           const actions = node('div', '', 'filters');
-          const id = encodeURIComponent(event.id);
-          if (event.date >= today) actions.append(link('Przypomnienie', '/action/reminder?id=' + id, 'secondary'));
-          actions.append(link('Dodaj do kalendarza', '/action/calendar?id=' + id, 'secondary'));
-          actions.append(link('Zapisz plik .ics', '/action/ics?id=' + id, 'secondary'));
+          const query = new URLSearchParams({id:event.id});
+          if (isPersonal(event)) for (const [name, value] of Object.entries({title, date:event.date, time:event.time, profile:eventProfile()})) query.set(name, value);
+          if (event.date >= today) actions.append(link('Przypomnienie', '/action/reminder?' + query, 'secondary'));
+          actions.append(link('Dodaj do kalendarza', '/action/calendar?' + query, 'secondary'));
+          actions.append(link('Zapisz plik .ics', '/action/ics?' + query, 'secondary'));
           details.append(actions);
         }
       } });
@@ -446,15 +679,25 @@
   function eventsPage() {
     page('Terminy', 'Sprawdziany, wydarzenia i zadania');
     globalStatus();
-    view.append(toggleGroup([['all','Wszystkie'],['tests','Sprawdziany'],['homework','Zadania'],['done','Zrobione']], eventMode,
+    view.append(button('Dodaj wydarzenie', () => personalEvent(), 'primary'));
+    view.append(toggleGroup([['all','Wszystkie'],['tests','Sprawdziany'],['homework','Zadania'],['own','Własne'],['done','Zrobione']], eventMode,
       mode => { eventMode = mode; render(); }, 'Typ terminu'));
-    view.append(button(futureOnly ? 'Pokaż także minione' : 'Pokaż nadchodzące', () => { futureOnly = !futureOnly; render(); }, 'text-button'));
+    view.append(toggleGroup([['list','Lista'],['week','Tydzień']], termWeek ? 'week' : 'list', value => {
+      termWeek = value === 'week' ? mondayOf(today) : ''; render();
+    }, 'Widok terminów'));
+    if (termWeek) {
+      const bar = node('div', '', 'toolbar');
+      bar.append(button('Poprzedni tydzień', () => { termWeek = day(termWeek,-7); render(); }),
+        node('span', join([formatted(termWeek), formatted(day(termWeek,6))], ' – '), 'week-name'),
+        button('Następny tydzień', () => { termWeek = day(termWeek,7); render(); }));
+      view.append(bar);
+    } else view.append(button(futureOnly ? 'Pokaż także minione' : 'Pokaż nadchodzące', () => { futureOnly = !futureOnly; render(); }, 'text-button'));
     if (eventMode !== 'homework') health('events');
     if (eventMode !== 'tests') health('homework');
     let list = allEvents().filter(row => (eventMode === 'all' || (eventMode === 'done' ? completed.has(row.id)
-      : eventMode === 'homework' ? isHomework(row) : !isHomework(row) && testEvent(row)))
-      && (!futureOnly || eventMode === 'done' || row.date >= today));
-    if (!futureOnly) list = [...list].reverse();
+      : eventMode === 'homework' ? isHomework(row) : eventMode === 'own' ? isPersonal(row) : !isHomework(row) && !isPersonal(row) && testEvent(row)))
+      && (termWeek ? row.date >= termWeek && row.date <= day(termWeek,6) : !futureOnly || eventMode === 'done' || row.date >= today));
+    if (!termWeek && !futureOnly) list.reverse();
     const dates = new Map();
     for (const row of list) {
       if (!dates.has(row.date)) dates.set(row.date, []);
@@ -470,30 +713,42 @@
   function mailPage() {
     page('Skrzynka', 'Wiadomości i ogłoszenia');
     globalStatus();
-    view.append(toggleGroup([['inbox','Wiadomości'],['notices','Ogłoszenia']], mailbox,
+    view.append(toggleGroup([['inbox','Wiadomości'],['pinned','Przypięte'],['notices','Ogłoszenia']], mailbox,
       choice => { mailbox = choice; unreadOnly = false; mailQuery = ''; render(); }, 'Skrzynka'));
-    health(mailbox === 'inbox' ? 'mail' : 'notices');
+    health(mailbox === 'notices' ? 'notices' : 'mail');
     const output = node('div');
     const produce = () => {
       output.replaceChildren();
       const term = lowercase(mailQuery).trim();
-      const list = rows(mailbox === 'inbox' ? 'mail' : 'notices')
-        .filter(item => (!unreadOnly || item.unread) && lowercase(join([item.title,item.sender])).includes(term));
-      if (mailbox === 'inbox') stack(list.map(item => entry({title:item.title, meta:join([item.sender,formatted(item.date)]),
-        badge:'✉', unread:item.unread, action:() => openMail(item)})), 'Brak pasujących wiadomości.', output);
-      else stack(list.map(item => entry({title:item.title, meta:formatted(item.date), badge:'▤',
-        action:() => { open(item.title || 'Ogłoszenie'); line(formatted(item.date)); body(item.description); }})), 'Brak pasujących ogłoszeń.', output);
+      const list = rows(mailbox === 'notices' ? 'notices' : 'mail')
+        .filter(item => (!unreadOnly || item.unread) && (mailbox !== 'pinned' || pinned.has(item.id))
+          && lowercase(join([item.title,item.sender, item.preview, item.description])).includes(term));
+      if (mailbox !== 'notices') stack(list.sort((a,b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)))
+        .map(item => entry({title:item.title, meta:join([item.sender,formatted(item.date)]),
+          badge:'✉', tag:pinned.has(item.id) ? 'Przypięta' : '', unread:item.unread, action:() => openMail(item)})),
+        'Brak pasujących wiadomości.', output);
+      else stack(list.map(noticeItem), 'Brak pasujących ogłoszeń.', output);
     };
     if (mailbox === 'inbox') view.append(button(unreadOnly ? 'Pokaż wszystkie' : 'Tylko nieprzeczytane',
       () => { unreadOnly = !unreadOnly; render(); }, 'text-button'));
     view.append(searchBox('Szukaj w skrzynce', mailQuery, value => { mailQuery = value; produce(); }), output);
     produce();
-    if (connected && mailbox === 'inbox') view.append(link('Pełna skrzynka i odpowiedzi w Librusie', '/action/messages', 'text-button'));
+    if (connected && mailbox !== 'notices') view.append(link('Napisz, odpowiedz lub otwórz pełną skrzynkę Librusa', '/action/messages', 'text-button'));
   }
 
   async function openMail(item) {
     const version = open(item.title || 'Wiadomość');
     line(join([item.sender, formatted(item.date)]));
+    const pin = button(pinned.has(item.id) ? 'Odepnij wiadomość' : 'Przypnij wiadomość', () => {
+      const next = new Set(pinned);
+      if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
+      if (!store('pins', [...next])) return;
+      pinned = next;
+      pin.textContent = pinned.has(item.id) ? 'Odepnij wiadomość' : 'Przypnij wiadomość';
+      if (tab === 'mail') render();
+    });
+    details.append(pin);
+    if (connected) details.append(link('Pełna skrzynka i odpowiedzi', '/action/messages', 'secondary'), contentReminder('mail', item.id));
     if (!connected) {
       item.unread = false;
       body(item.body || item.preview);
@@ -521,6 +776,172 @@
     }
   }
 
+  function portalLink(label, part = 'diary') {
+    return link(label, '/action/portal?part=' + part, 'secondary');
+  }
+
+  function contentReminder(kind, id) {
+    return link('Przypomnienie', '/action/content-reminder?' + new URLSearchParams({kind,id}), 'secondary');
+  }
+
+  function noticeItem(item) {
+    return entry({title:item.title, meta:formatted(item.date), badge:'▤', action:() => {
+      open(item.title || 'Ogłoszenie');
+      line(formatted(item.date));
+      body(item.description);
+      if (connected) details.append(contentReminder('notice', item.id));
+    }});
+  }
+
+  function timelinePage() {
+    page('Oś czasu', 'Oceny, terminy i informacje ze szkoły');
+    globalStatus();
+    const categories = [['all','Wszystko'],['grade','Oceny'],['event','Terminy'],['mail','Wiadomości'],['school','Frekwencja i ogłoszenia']];
+    view.append(toggleGroup(categories, timelineFilter, value => { timelineFilter = value; render(); }, 'Filtr osi czasu'));
+    const feed = [
+      ...sortedGrades().map(item => ({date:item.date, type:'grade', display:() => gradeItem(item)})),
+      ...allEvents().map(item => ({date:item.date, type:'event', display:() => eventItem(item)})),
+      ...rows('mail').map(item => ({date:item.date, type:'mail', display:() => entry({
+        title:item.title, meta:join(['Wiadomość',item.sender]), badge:'✉', unread:item.unread, action:() => openMail(item)
+      })})),
+      ...rows('notices').map(item => ({date:item.date, type:'school', display:() => noticeItem(item)})),
+      ...rows('notes').map(item => ({date:item.date, type:'school', display:() => entry({
+        title:item.title, meta:join(['Uwaga',item.teacher]), badge:'•', action:() => { open(item.title); body(item.description); }
+      })})),
+      ...rows('attendance').filter(item => !item.ordinary).map(item => ({date:item.date, type:'school', display:() => entry({
+        title:item.label, meta:item.subject, badge:'◷', action:() => { gradeMode = 'attendance'; setTab('grades'); }
+      })})),
+    ].filter(item => formatted(item.date) && (timelineFilter === 'all' || timelineFilter === item.type))
+      .sort((a,b) => b.date.localeCompare(a.date));
+    const output = node('div');
+    view.append(output);
+    function display(limit) {
+      output.replaceChildren();
+      const groups = new Map();
+      for (const item of feed.slice(0, limit)) {
+        if (!groups.has(item.date)) groups.set(item.date, []);
+        groups.get(item.date).push(item.display());
+      }
+      for (const [date, items] of groups) {
+        output.append(node('h2', upperFirst(formatted(date,longDateFormatter)), 'section-title'));
+        stack(items, '', output);
+      }
+      if (!groups.size) stack([], 'Brak wpisów w tej części osi czasu.', output);
+      if (limit < feed.length) output.append(button('Pokaż wcześniejsze wpisy', () => display(limit + 50), 'text-button'));
+    }
+    display(50);
+  }
+
+  function searchPage() {
+    page('Szukaj w dzienniku', 'W dostępnym planie, ocenach, terminach i skrzynce');
+    const output = node('div');
+    const collect = [
+      ['Lekcje', Object.entries(data?.lessons || {}).flatMap(([date, lessons]) => lessons.map((lesson,index) =>
+        ({key:join([lesson.name,lesson.teacher,lesson.room]), display:() => lessonItem(lesson,date,index)})))],
+      ['Oceny', sortedGrades().map(item => ({key:join([item.subject,item.value,item.category,item.comment]),display:() => gradeItem(item)}))],
+      ['Terminy', allEvents().map(item => ({key:join([item.title,item.subject,item.kind,item.description]),display:() => eventItem(item)}))],
+      ['Wiadomości', rows('mail').map(item => ({key:join([item.title,item.sender,item.preview]),display:() =>
+        entry({title:item.title, meta:join([item.sender,formatted(item.date)]), badge:'✉', action:() => openMail(item)})}))],
+      ['Ogłoszenia', rows('notices').map(item => ({key:join([item.title,item.description]),display:() => noticeItem(item)}))],
+    ];
+    const search = searchBox('Szukana fraza', '', value => {
+      output.replaceChildren();
+      const term = lowercase(value).trim();
+      if (!term) return;
+      for (const [title, items] of collect) {
+        const matches = items.filter(item => lowercase(item.key).includes(term));
+        if (!matches.length) continue;
+        output.append(node('h2', title + ' · ' + matches.length, 'section-title'));
+        stack(matches.slice(0,50).map(item => item.display()), '', output);
+      }
+      if (!output.childNodes.length) stack([], 'Nic nie znaleziono w pobranych danych.', output);
+    });
+    view.append(search, output);
+  }
+
+  function goalsPage() {
+    page('Moje cele', 'Ustal docelową ocenę dla przedmiotu');
+    globalStatus();
+    const subjects = new Map();
+    for (const grade of sortedGrades()) {
+      if (!grade.subject) continue;
+      if (!subjects.has(grade.subject)) subjects.set(grade.subject, []);
+      subjects.get(grade.subject).push(grade);
+    }
+    for (const subject of Object.keys(goals)) if (!subjects.has(subject)) subjects.set(subject, []);
+    const options = [['','Bez celu'], ...[1,2,3,4,5,6].map(value => [String(value),String(value)])];
+    for (const [subject, grades] of [...subjects].sort(([a],[b]) => a.localeCompare(b,'pl'))) {
+      const mean = estimated(grades);
+      const hasGoal = Object.prototype.hasOwnProperty.call(goals, subject);
+      const card = node('article', '', 'goal-card');
+      card.append(node('h2', subject), node('p', mean ? 'Średnia orientacyjna · ' + mean : 'Brak średniej w dostępnych ocenach'));
+      selectField('Cel z przedmiotu ' + subject, options, hasGoal ? String(goals[subject]) : '', value => {
+        const updated = {...goals};
+        if (value) Object.defineProperty(updated, subject, {value:Number(value), enumerable:true, configurable:true, writable:true});
+        else delete updated[subject];
+        if (store('goals', updated)) { goals = updated; render(); }
+      }, card);
+      if (mean) {
+        const progress = node('progress');
+        progress.max = 6;
+        progress.value = Number(mean.replace(',','.'));
+        progress.setAttribute('aria-label', 'Bieżąca średnia z przedmiotu ' + subject);
+        card.append(progress);
+        if (hasGoal) card.append(node('p',
+          progress.value >= goals[subject] ? 'Średnia osiągnęła cel' : 'Cel · ' + goals[subject]));
+      }
+      view.append(card);
+    }
+    if (!subjects.size) stack([], 'Po pobraniu ocen pojawią się tutaj przedmioty.');
+  }
+
+  function applyAppearance() {
+    document.documentElement.dataset.theme = stored('theme', 'system', false);
+    document.documentElement.dataset.color = stored('color', 'green', false);
+    $('account').textContent = stored('avatar', 'Konto') || 'Konto';
+    $('account').setAttribute('aria-label', 'Konto');
+  }
+
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  const applySystemTheme = () => { document.documentElement.dataset.systemDark = String(systemDark.matches); };
+  systemDark.addEventListener('change', applySystemTheme);
+  applySystemTheme();
+  window.onSystemTheme = dark => { document.documentElement.dataset.systemDark = String(dark); };
+
+  function settingsPage() {
+    open('Wygląd i ustawienia');
+    selectField('Tryb wyświetlania', [['system','Jak w systemie'],['light','Jasny'],['dark','Ciemny']],
+      stored('theme', 'system', false), value => { if (store('theme', value, false)) applyAppearance(); }, details);
+    selectField('Kolor', [['green','Zieleń'],['blue','Niebieski'],['plum','Śliwka']],
+      stored('color', 'green', false), value => { if (store('color', value, false)) applyAppearance(); }, details);
+    selectField('Awatar', [['Konto','Napis Konto'],['🔔','Dzwonek'],['🎒','Plecak'],['🌿','Liść'],['⭐','Gwiazda']],
+      stored('avatar', 'Konto'), value => { if (store('avatar', value)) applyAppearance(); }, details);
+    if (connected) {
+      details.append(link('Powiadomienia o zmianach', '/action/updates', 'secondary'));
+      line('Android sprawdza dziennik okresowo, w miarę dostępności internetu i baterii.');
+    }
+  }
+
+  function morePage() {
+    page('Więcej', '');
+    stack([
+      entry({title:'Oś czasu', meta:'Oceny, wiadomości i wydarzenia według daty', badge:'◷', action:() => setTab('timeline')}),
+      entry({title:'Szukaj w dzienniku', badge:'⌕', action:() => setTab('search')}),
+      entry({title:'Moje cele', meta:'Cele z przedmiotów i średnie', badge:'✦', action:() => setTab('goals')}),
+      entry({title:'Frekwencja', meta:'Statystyki i wpisy według przedmiotu', badge:'▤', action:() => { gradeMode = 'attendance'; setTab('grades'); }}),
+      entry({title:'Wygląd i ustawienia', badge:'⚙', action:settingsPage}),
+      entry({title:'Konto', badge:'●', action:accountPage}),
+    ], '');
+    if (connected) {
+      section('Oficjalna Synergia');
+      const modules = node('div', '', 'filters');
+      modules.append(portalLink('Dziennik i pozostałe moduły'), portalLink('Konto LIBRUS', 'account'),
+        portalLink('Pasje i zajęcia dodatkowe w LibrusGO', 'go'),
+        portalLink('Zdjęcie do e-legitymacji w aplikacji Librus', 'official'));
+      view.append(modules);
+    }
+  }
+
   async function call(path) {
     const response = await fetch(path, { cache:'no-store' });
     if (!response.ok) throw new Error('network');
@@ -530,12 +951,15 @@
   }
 
   function adopt(state) {
-    const previousId = data?.student?.id;
+    const previousKey = taskStorage();
+    profileSlot = state.slot || profileSlot;
+    profiles = state.profiles || profiles;
     connected = state.connected;
     offlineEnabled = state.offlineEnabled;
     fromDisk = state.fromDisk;
     data = connected ? state.data : demo ? window.schoolDemo(today) : null;
-    if (previousId !== data?.student?.id) loadTasks();
+    if (previousKey !== taskStorage()) loadTasks();
+    applyAppearance();
     $('refresh').hidden = !connected;
   }
 
@@ -566,9 +990,18 @@
 
   function accountPage() {
     open('Konto');
+    if (profiles?.items.length > 1 || profiles?.canAdd && connected) {
+      const choices = node('div', '', 'filters');
+      for (const account of profiles.items) {
+        if (account.id !== profileSlot) choices.append(link(account.label, '/action/profile?id=' + encodeURIComponent(account.id), 'secondary'));
+      }
+      if (profiles.canAdd) choices.append(link('Dodaj inne konto', '/action/add-profile', 'secondary'));
+      details.append(choices);
+    }
     if (!connected) {
       body('Połącz konto ucznia lub rodzica w Librus Synergia.');
       details.append(link('Połącz z Librusem', '/action/login'));
+      details.append(button('Wygląd i ustawienia', settingsPage));
       details.append(button(demo ? 'Ukryj przykład' : 'Pokaż przykład', () => {
         demo = !demo;
         try { localStorage.setItem('hide-demo', String(!demo)); } catch { /* optional */ }
@@ -585,6 +1018,7 @@
     const label = node('label');
     label.append(control, node('span','Zachowuj na telefonie zaszyfrowany podgląd planu, ocen i terminów.'));
     details.append(label);
+    details.append(button('Wygląd i ustawienia', settingsPage));
     line('Wiadomości i ogłoszenia są dostępne po połączeniu z Librusem.');
     control.addEventListener('change', async () => {
       const value = control.checked;
@@ -604,10 +1038,10 @@
   function render() {
     view.replaceChildren();
     for (const b of $('navigation').querySelectorAll('button')) {
-      if (b.dataset.tab === tab) b.setAttribute('aria-current','page');
+      if (b.dataset.tab === tab || b.dataset.tab === 'more' && ['timeline','goals','search'].includes(tab)) b.setAttribute('aria-current','page');
       else b.removeAttribute('aria-current');
     }
-    ({today:todayPage,plan:planPage,grades:gradesPage,events:eventsPage,mail:mailPage}[tab])();
+    ({today:todayPage,plan:planPage,grades:gradesPage,events:eventsPage,mail:mailPage,more:morePage,timeline:timelinePage,goals:goalsPage,search:searchPage}[tab])();
   }
 
   $('navigation').addEventListener('click', event => {
@@ -620,6 +1054,7 @@
   $('refresh').addEventListener('click', refresh);
   window.handleAppBack = () => {
     if (dialog.open) { dialog.close(); return true; }
+    if (['timeline','goals','search'].includes(tab)) { setTab('more'); return true; }
     if (tab !== 'today') { setTab('today'); return true; }
     return false;
   };
@@ -638,16 +1073,21 @@
     refresh();
   };
 
-  window.onSchoolSignOut = async () => {
+  window.onSchoolSignOut = async slot => {
     revision++;
     try {
-      for (const key of Object.keys(localStorage)) if (key.startsWith('school:done:')) localStorage.removeItem(key);
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith('school:done:')) continue;
+        const scopedSlot = /^school:done:(konto[2-5]):/.exec(key)?.[1] || 'default';
+        if (scopedSlot === slot) localStorage.removeItem(key);
+      }
     } catch { /* optional */ }
     busy = false; failure = ''; weekError = ''; weekTarget = '';
     $('refresh').disabled = false;
     try { adopt(await call('/api/state')); } catch { return; }
     setTab('today');
     toast('Odłączono konto.');
+    if (connected) refresh();
   };
 
   async function start() {
@@ -658,6 +1098,7 @@
       catch { failure = 'network'; }
     }
     loadTasks();
+    applyAppearance();
     render();
     if (connected) refresh();
   }

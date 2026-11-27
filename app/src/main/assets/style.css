@@ -22,7 +22,7 @@ a { color:#124d3a; }
 .account,.refresh,.icon-button { min-height:40px; padding:0 13px; border:1px solid #d1dece; border-radius:11px; background:#fffef9; color:var(--green); font-size:13px; font-weight:750; }
 .refresh,.icon-button { min-width:40px; padding:0; font-size:22px; }
 #content { overflow-y:auto; flex:1 1 auto; min-height:0; width:min(100%,786px); margin-inline:auto; padding:20px 18px 24px; overscroll-behavior-y:contain; }
-#navigation { flex:0 0 auto; display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); padding:6px max(8px,calc((100vw - 750px)/2)) 5px; border-top:1px solid var(--line); gap:2px; background:#fffefb; }
+#navigation { flex:0 0 auto; display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); padding:6px max(8px,calc((100vw - 750px)/2)) 5px; border-top:1px solid var(--line); gap:2px; background:var(--card); }
 #navigation button { min-height:51px; padding:2px 1px 3px; border:0; border-radius:11px; background:transparent; color:#4d6558; font-size:11px; font-weight:700; }
 #navigation button span { display:block; font-size:21px; line-height:1.05; margin-bottom:5px; }
 #navigation button[aria-current="page"] { background:#e8f0de; color:#153e31; }
@@ -88,5 +88,24 @@ dialog::backdrop { background:#14271cb0; }
 #detail-content > p,#detail-content > .primary,#detail-content > .secondary { margin-top:11px; }
 #detail-content label { display:flex; gap:7px; align-items:flex-start; padding-block:12px; font-size:14px; }
 #toast { position:fixed; max-width:calc(100% - 24px); bottom:74px; left:50%; transform:translateX(-50%); padding:8px 12px; border-radius:10px; background:#18392c; color:#fff; font-size:13px; box-shadow:0 4px 15px #102e2580; z-index:3; }
+.field { display:grid; gap:4px; margin:10px 0; font-size:13px; color:var(--muted); }
+.field :is(input, textarea, select) { width:100%; min-width:0; min-height:41px; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:10px; padding:7px 10px; font:inherit; }
+.field textarea { min-height:85px; resize:vertical; }
+#detail-content label.field { display:grid; padding-block:0; }
+#detail-content > button.secondary { margin-inline-end:6px; }
+.goal-card { border:1px solid var(--line); border-radius:14px; background:var(--card); padding:12px; margin:10px 0; }
+.goal-card h2,.section-title:is(h2) { font-size:16px; }
+.goal-card p { color:var(--muted); font-size:13px; }
+progress { width:100%; height:12px; accent-color:var(--green); }
+:root[data-color=blue] { --accent:#245780; }
+:root[data-color=plum] { --accent:#66355c; }
+.hero { background:linear-gradient(125deg,var(--accent,#123b30),var(--accent,#195341)); }
+.primary,.filters button[aria-pressed=true],.day[aria-pressed=true] { background:var(--accent,#16533f); border-color:var(--accent,#16533f); }
+:root:is([data-theme=dark], [data-system-dark=true]:not([data-theme=light])) { color-scheme:dark; --bg:#18221e; --card:#222f29; --ink:#eff7ec; --muted:#b6cbbf; --green:#b7e6c1; --line:#3d5247; --pale:#394f42; --orange:#664a33; }
+:root:is([data-theme=dark], [data-system-dark=true]:not([data-theme=light])) :is(.top,dialog,.item + .item) { border-color:var(--line); }
+:root:is([data-theme=dark], [data-system-dark=true]:not([data-theme=light])) :is(.account,.refresh,.icon-button,.secondary,.text-button,.filters button:not([aria-pressed=true]),.day:not([aria-pressed=true]),.empty,.text-search) { color:var(--ink); border-color:var(--line); background:var(--card); }
+:root:is([data-theme=dark], [data-system-dark=true]:not([data-theme=light])) :is(.badge,.marker,.tile,.tile:nth-child(2),.notice,#navigation button[aria-current=page],button.item:active) { color:var(--ink); background:var(--pale); border-color:var(--line); }
+:root:is([data-theme=dark], [data-system-dark=true]:not([data-theme=light])) :is(.chevron,#navigation button:not([aria-current=page])) { color:var(--muted); }
+:root:is([data-theme=dark], [data-system-dark=true]:not([data-theme=light])) .unread { background:var(--green); }
 @media (min-width:680px) { #content { padding-inline:26px; } .hero { padding:20px 23px; } .tiles { gap:10px; } }
 @media (max-height:480px) { .top { padding-block:5px; } #navigation button { min-height:39px; } #navigation button span { font-size:16px; margin-bottom:2px; } }

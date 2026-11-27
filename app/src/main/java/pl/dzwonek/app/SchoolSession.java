@@ -2,6 +2,7 @@ package pl.dzwonek.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.webkit.CookieManager;
 
 import org.json.JSONObject;
 
@@ -18,11 +19,15 @@ final class SchoolSession {
     private JSONObject snapshot;
     private boolean connected;
     private boolean fromDisk;
+    final String slot;
+    final CookieManager cookies;
 
-    SchoolSession(Context context) {
-        preferences = context.getSharedPreferences("session", Context.MODE_PRIVATE);
-        offline = new OfflineStore(context);
-        client = new SynergiaClient();
+    SchoolSession(Context context, String slot) {
+        this.slot = slot;
+        cookies = SchoolProfiles.cookies(slot);
+        preferences = preferences(context, slot);
+        offline = new OfflineStore(context, slot);
+        client = new SynergiaClient(cookies);
         connected = preferences.getBoolean("connected", false);
         if (connected && offlineEnabled()) {
             snapshot = offline.read();
@@ -30,11 +35,19 @@ final class SchoolSession {
         }
     }
 
+    private static SharedPreferences preferences(Context context, String slot) {
+        return context.getSharedPreferences(SchoolProfiles.DEFAULT.equals(slot) ? "session" : "session-" + slot, Context.MODE_PRIVATE);
+    }
+
+    static boolean storedConnection(Context context, String slot) {
+        return preferences(context, slot).getBoolean("connected", false);
+    }
+
     synchronized boolean connected() { return connected; }
     private boolean offlineEnabled() { return preferences.getBoolean("offline", false); }
 
     synchronized JSONObject state() throws Exception {
-        return new JSONObject().put("ok", true).put("connected", connected).put("offlineEnabled", offlineEnabled())
+        return new JSONObject().put("ok", true).put("connected", connected).put("offlineEnabled", offlineEnabled()).put("slot", slot)
                 .put("fromDisk", fromDisk).put("data", snapshot == null ? JSONObject.NULL : new JSONObject(snapshot.toString()));
     }
 
@@ -108,13 +121,25 @@ final class SchoolSession {
     synchronized Event event(String id) throws Exception {
         requireConnected();
         if (snapshot == null || id == null || id.length() > 150 || id.length() < 3) throw new SynergiaClient.SectionUnavailable();
+        String owner = SchoolProfiles.DEFAULT.equals(slot) ? studentId() : slot + ":" + studentId();
+        if (id.matches("l-\\d{4}-\\d{2}-\\d{2}-[0-9]{1,2}")) {
+            String date = id.substring(2, 12);
+            int index = Integer.parseInt(id.substring(13));
+            var days = snapshot.optJSONObject("lessons");
+            var lessons = days == null ? null : days.optJSONArray(date);
+            JSONObject row = lessons == null ? null : lessons.optJSONObject(index);
+            if (row == null) throw new SynergiaClient.SectionUnavailable();
+            String time = SynergiaClient.value(row, "from");
+            return new Event(SchoolReminder.tag(owner, id), SynergiaClient.value(row, "name"), LocalDate.parse(date),
+                    time.isEmpty() ? null : LocalTime.parse(time), "");
+        }
         var items = snapshot.optJSONArray(id.startsWith("h-") ? "homework" : "events");
         if (items != null) for (int i = 0; i < items.length(); i++) {
             JSONObject row = items.optJSONObject(i);
             if (!id.equals(SynergiaClient.value(row, "id"))) continue;
             String time = SynergiaClient.value(row, "time");
             String title = SynergiaClient.value(row, "title");
-            return new Event(SchoolReminder.tag(studentId(), id), title.isEmpty() ? "Termin szkolny" : title,
+            return new Event(SchoolReminder.tag(owner, id), title.isEmpty() ? "Termin szkolny" : title,
                     LocalDate.parse(SynergiaClient.value(row, "date")), time.isEmpty() ? null : LocalTime.parse(time),
                     SynergiaClient.value(row, "subject"));
         }
