@@ -34,17 +34,20 @@ public final class MainActivity extends Activity {
     private static final String HOME = "https://" + HOST + "/index.html";
     private static final int LOGIN = 41;
     private static final int REMIND_PERMISSION = 42;
+    private static final int SAVE_CALENDAR = 43;
     private final java.util.concurrent.ExecutorService actions = Executors.newSingleThreadExecutor();
     private WebView browser;
     private SchoolSession session;
     private String pendingReminder;
     private long pendingTime;
     private boolean jumpToEvents;
+    private byte[] pendingCalendar;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         session = new SchoolSession(this);
         jumpToEvents = "pl.dzwonek.app.OPEN_EVENTS".equals(getIntent().getAction());
+        if (state != null) pendingCalendar = state.getByteArray("pending-calendar");
         protectSchoolView();
         WebView.setWebContentsDebuggingEnabled(false);
         FrameLayout root = new FrameLayout(this);
@@ -77,6 +80,7 @@ public final class MainActivity extends Activity {
                     case "/action/logout" -> signOut();
                     case "/action/reminder" -> withEvent(url.getQueryParameter("id"), MainActivity.this::reminder);
                     case "/action/calendar" -> withEvent(url.getQueryParameter("id"), MainActivity.this::calendar);
+                    case "/action/ics" -> withEvent(url.getQueryParameter("id"), MainActivity.this::chooseCalendarFile);
                     case "/index.html" -> { return false; }
                 }
                 return true;
@@ -181,7 +185,23 @@ public final class MainActivity extends Activity {
                 .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
                 .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end);
         try { startActivity(add); }
-        catch (ActivityNotFoundException ignored) { toast("Telefon nie ma aplikacji kalendarza."); }
+        catch (ActivityNotFoundException ignored) { chooseCalendarFile(event); }
+    }
+
+    private void chooseCalendarFile(SchoolSession.Event event) {
+        pendingCalendar = CalendarFile.create(event);
+        var create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/calendar").putExtra(Intent.EXTRA_TITLE, "Dzwonek-" + event.date() + ".ics");
+        try { startActivityForResult(create, SAVE_CALENDAR); }
+        catch (ActivityNotFoundException ignored) {
+            pendingCalendar = null;
+            toast("Android nie udostępnił zapisu pliku.");
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        if (pendingCalendar != null) state.putByteArray("pending-calendar", pendingCalendar);
+        super.onSaveInstanceState(state);
     }
 
     private void reminder(SchoolSession.Event event) {
@@ -237,6 +257,26 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_CALENDAR) {
+            byte[] content = pendingCalendar;
+            pendingCalendar = null;
+            if (result == RESULT_OK && data != null && data.getData() != null && content != null) {
+                Uri uri = data.getData();
+                actions.execute(() -> {
+                    String message;
+                    try (var output = getContentResolver().openOutputStream(uri)) {
+                        if (output == null) throw new IOException("No document stream");
+                        output.write(content);
+                        message = "Zapisano plik kalendarza.";
+                    } catch (IOException | RuntimeException error) {
+                        message = "Nie udało się zapisać pliku kalendarza.";
+                    }
+                    String resultMessage = message;
+                    runOnUiThread(() -> { if (!isDestroyed()) toast(resultMessage); });
+                });
+            }
+            return;
+        }
         if (request != LOGIN || result != RESULT_OK) return;
         actions.execute(() -> {
             session.signedIn();

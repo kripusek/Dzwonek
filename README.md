@@ -9,7 +9,7 @@ Aplikacja **od kripuska** na Androida z własnym, mobilnym widokiem dziennika Li
 - Plan dnia i tygodnia z godzinami, salami, zastępstwami i odwołanymi lekcjami.
 - Oceny z kategoriami, wagami i komentarzami, filtrowanie po przedmiocie lub semestrze, uwagi i podsumowanie frekwencji.
 - Terminarz sprawdzianów i zadań domowych. Oznaczenie zadania jako zrobionego zapisuje się w Dzwonku.
-- Lokalne przypomnienia o wybranych terminach i przekazywanie ich do kalendarza. Android może dostarczyć przypomnienie z opóźnieniem wynikającym z ustawień baterii.
+- Lokalne przypomnienia o wybranych terminach, dodawanie ich do kalendarza oraz zapis pliku `.ics`. Android może dostarczyć przypomnienie z opóźnieniem wynikającym z ustawień baterii.
 - Podgląd ostatnich 30 wiadomości i ogłoszeń, filtr nieprzeczytanych oraz otwieranie pełnej treści. Otwarcie wiadomości oznacza ją w Librusie jako przeczytaną. Odpowiedzi i załączniki można obsłużyć w skrzynce Librusa.
 - Opcjonalny, zaszyfrowany podgląd offline planu, ocen, frekwencji i terminów.
 - Dane przykładowe dostępne od pierwszego uruchomienia. Są opisane jako przykład.

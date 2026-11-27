@@ -437,6 +437,7 @@
           const id = encodeURIComponent(event.id);
           if (event.date >= today) actions.append(link('Przypomnienie', '/action/reminder?id=' + id, 'secondary'));
           actions.append(link('Dodaj do kalendarza', '/action/calendar?id=' + id, 'secondary'));
+          actions.append(link('Zapisz plik .ics', '/action/ics?id=' + id, 'secondary'));
           details.append(actions);
         }
       } });
