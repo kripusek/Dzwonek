@@ -61,7 +61,11 @@
         {id:'m2', title:'Materiały do pracy klasowej', sender:'Anna Nowak', date:day(today,-2), unread:true, preview:'Przypominam o zadaniach powtórzeniowych.', body:'Przypominam o zadaniach powtórzeniowych ze stron 42 i 43.'}
       ],
       notices: [{id:'n1', title:'Dyżur biblioteki', date:day(today,-3), description:'W tym tygodniu biblioteka jest otwarta do 15:30.'}],
-      lucky: {number:'17', date:today}, health:{}
+      lucky: {number:'17', date:today}, health:{},
+      'module-topics': [{id:'topic1',title:'Ułamki dziesiętne',subject:'Matematyka',date:day(today,-2),badge:'1'}],
+      'module-planned': [{id:'lesson1',title:'Porównywanie ułamków',subject:'Matematyka',date:next(1),badge:'1'}],
+      'module-excuses': [{id:'excuse1',title:'Zaakceptowane',date:day(today,-12),description:'Zgłoszenie szkolne (dane przykładowe).'}],
+      'module-points': [{id:'point1',title:'Biologia',subject:'Projekt',date:day(today,-8),badge:'9,5/10'}]
     };
   };
 })();

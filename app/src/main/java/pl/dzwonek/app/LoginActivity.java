@@ -52,7 +52,9 @@ public final class LoginActivity extends Activity {
             case "messages" -> SynergiaClient.WEB_MESSAGES;
             case "account" -> "https://konto.librus.pl/";
             case "excuses" -> "https://" + SynergiaClient.SYNERGIA + "/eusprawiedliwienia";
-            default -> "https://" + SynergiaClient.SYNERGIA + "/rodzic/index";
+            case "topics" -> "https://" + SynergiaClient.SYNERGIA + "/zrealizowane_lekcje";
+            default -> "https://" + SynergiaClient.SYNERGIA + (section.matches("homework-file:[0-9]{1,18}")
+                    ? "/homework/downloadFile/" + section.substring("homework-file:".length()) : "/rodzic/index");
         };
         if (state != null) downloadUrl = state.getString("download");
         var root = new FrameLayout(this);

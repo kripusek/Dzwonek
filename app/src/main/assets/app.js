@@ -25,6 +25,25 @@
   let connected = false, offlineEnabled = false, fromDisk = false, data = null, busy = false, failure = '';
   let demo = true, tab = 'today', selected = today, week = mondayOf(today), planMode = 'day', weekTarget = '', weekError = '';
   let gradeMode = 'recent', gradeQuery = '', eventMode = 'all', futureOnly = true, mailbox = 'inbox', unreadOnly = false, mailQuery = '';
+  const folders = [['inbox','Wiadomości'],['pinned','Przypięte'],['notices','Ogłoszenia'],['outbox','Wysłane'],
+    ['archive/inbox','Archiwum odebranych'],['archive/outbox','Archiwum wysłanych'],['notes','Uwagi'],
+    ['alerts','Alerty'],['substitutions','Zastępstwa'],['absences','Nieobecności'],['justifications','Usprawiedliwienia'],['trash','Kosz']];
+  let mailPageNumber = 1, mailResult = null, mailRequest = null;
+  const modules = [
+    ['topics','Zrealizowane lekcje','Tematy przeprowadzonych zajęć'],
+    ['planned','Zaplanowane lekcje','Tematy nadchodzących zajęć'],
+    ['excuses','e-Usprawiedliwienia','Statusy i daty złożonych usprawiedliwień'],
+    ['files','Dokumenty szkoły','Pliki udostępnione przez szkołę'],
+    ['trips','Wycieczki','Terminy i trasy wyjazdów'],
+    ['days','Dni wolne','Dni wolne w kalendarzu szkoły'],
+    ['conferences','Zebrania','Terminy spotkań z rodzicami'],
+    ['library','Biblioteka','Książki i podręczniki wypożyczone uczniowi'],
+    ['points','Oceny punktowe','Punkty i maksymalne wyniki'],
+    ['descriptive','Oceny opisowe','Wyniki i oceniane umiejętności'],
+    ['behaviour','Oceny zachowania','Oceny i punkty z zachowania'],
+  ];
+  let moduleKind = 'topics', moduleQuery = '';
+  const moduleResults = new Map(), moduleRequests = new Map();
   let gradeSemester = '', lastAttemptAt = 0;
   let modalVersion = 0, toastTimer, revision = 0;
   let completed = new Set();
@@ -527,7 +546,7 @@
       }), '');
     }
     if (selection.length) view.append(node('p','Procent dotyczy zapisanych wpisów. Typy obecności i nieobecności pochodzą z ustawień szkoły.', 'block-note'));
-    if (connected) view.append(portalLink('e-Usprawiedliwienia', 'excuses'));
+    if (connected || demo) view.append(button('Statusy e-Usprawiedliwień', () => showModule('excuses')));
     section('Nieobecności i inne wpisy');
     stack(selection.filter(mark => !mark.ordinary).map(mark => entry({
       title:mark.label, meta:join([mark.subject, formatted(mark.date), mark.period && 'lekcja ' + mark.period]),
@@ -663,7 +682,12 @@
               dialog.close(); render();
             }, 'primary'), button('Anuluj', () => dialog.close()));
           }));
-        } else if (isHomework(event) && connected) details.append(portalLink('Załączniki i oddanie zadania w Synergii'));
+        } else if (isHomework(event) && connected) {
+          if (event.submissionRequired) line('Nauczyciel wymaga przesłania rozwiązania.');
+          for (const file of event.attachments || []) details.append(link('Otwórz ' + (file.name || 'załącznik'),
+            '/action/homework-file?' + new URLSearchParams({id:file.id}), 'secondary'));
+          details.append(portalLink('Oddaj zadanie w Synergii'));
+        }
         if (connected || native && isPersonal(event)) {
           const actions = node('div', '', 'filters');
           const query = new URLSearchParams({id:event.id});
@@ -713,17 +737,30 @@
   function mailPage() {
     page('Skrzynka', 'Wiadomości i ogłoszenia');
     globalStatus();
-    view.append(toggleGroup([['inbox','Wiadomości'],['pinned','Przypięte'],['notices','Ogłoszenia']], mailbox,
-      choice => { mailbox = choice; unreadOnly = false; mailQuery = ''; render(); }, 'Skrzynka'));
+    view.append(toggleGroup(folders.slice(0, connected ? 4 : 3), folders.slice(0,4).some(([id]) => id === mailbox) ? mailbox : '',
+      chooseMailbox, 'Skrzynka'));
+    if (connected) {
+      selectField('Inne foldery', [['','Wybierz folder'], ...folders.slice(4)], folders.slice(4).some(([id]) => id === mailbox) ? mailbox : '',
+        value => { if (value) chooseMailbox(value); });
+      view.append(link('Napisz wiadomość', '/action/compose'));
+    }
     health(mailbox === 'notices' ? 'notices' : 'mail');
     const output = node('div');
     const produce = () => {
       output.replaceChildren();
       const term = lowercase(mailQuery).trim();
-      const list = rows(mailbox === 'notices' ? 'notices' : 'mail')
+      const needsFetch = mailbox !== 'notices' && mailbox !== 'pinned' && connected;
+      const source = needsFetch ? mailResult?.items || (mailbox === 'inbox' && mailPageNumber === 1 ? rows('mail') : [])
+        : rows(mailbox === 'notices' ? 'notices' : 'mail');
+      const list = source
         .filter(item => (!unreadOnly || item.unread) && (mailbox !== 'pinned' || pinned.has(item.id))
           && lowercase(join([item.title,item.sender, item.preview, item.description])).includes(term));
-      if (mailbox !== 'notices') stack(list.sort((a,b) => Number(pinned.has(b.id)) - Number(pinned.has(a.id)))
+      if (needsFetch && !mailResult && !list.length) {
+        output.append(node('p','Wczytuję folder…','notice'));
+        return;
+      }
+      if (needsFetch && mailResult?.error) output.append(node('p',emptyText[mailResult.error] || emptyText.network,'notice'));
+      if (mailbox !== 'notices') stack(list.sort((a,b) => Number(mailbox === 'inbox' && pinned.has(b.id)) - Number(mailbox === 'inbox' && pinned.has(a.id)))
         .map(item => entry({title:item.title, meta:join([item.sender,formatted(item.date)]),
           badge:'✉', tag:pinned.has(item.id) ? 'Przypięta' : '', unread:item.unread, action:() => openMail(item)})),
         'Brak pasujących wiadomości.', output);
@@ -733,10 +770,40 @@
       () => { unreadOnly = !unreadOnly; render(); }, 'text-button'));
     view.append(searchBox('Szukaj w skrzynce', mailQuery, value => { mailQuery = value; produce(); }), output);
     produce();
-    if (connected && mailbox !== 'notices') view.append(link('Napisz, odpowiedz lub otwórz pełną skrzynkę Librusa', '/action/messages', 'text-button'));
+    if (connected && mailbox !== 'notices') {
+      if (mailbox !== 'pinned') {
+        const pages = node('div', '', 'filters');
+        if (mailPageNumber > 1) pages.append(button('Poprzednia strona', () => { mailPageNumber--; mailResult = null; render(); }));
+        if (mailResult?.more && mailPageNumber < 500) pages.append(button('Następna strona', () => { mailPageNumber++; mailResult = null; render(); }));
+        view.append(pages);
+        if (!mailResult) loadMailbox();
+        else if (mailResult.error) view.append(button('Spróbuj ponownie', () => { mailResult = null; render(); }));
+      }
+      view.append(link('Otwórz skrzynkę Librusa', '/action/messages', 'text-button'));
+    }
+  }
+
+  function chooseMailbox(value) {
+    mailbox = value; unreadOnly = false; mailQuery = ''; mailPageNumber = 1; mailResult = null; render();
+  }
+
+  async function loadMailbox() {
+    const folder = mailbox, page = mailPageNumber, expected = revision, slot = profileSlot;
+    const key = [expected,slot,folder,page].join(':');
+    if (mailRequest === key) return;
+    mailRequest = key;
+    let result;
+    try { result = await call('/api/mailbox?' + new URLSearchParams({folder,page})); }
+    catch (error) { result = {error:error.message}; }
+    if (mailRequest !== key) return;
+    mailRequest = null;
+    if (revision !== expected || profileSlot !== slot || mailbox !== folder || mailPageNumber !== page) return;
+    mailResult = result;
+    if (tab === 'mail') render();
   }
 
   async function openMail(item) {
+    const folder = item.folder || 'inbox';
     const version = open(item.title || 'Wiadomość');
     line(join([item.sender, formatted(item.date)]));
     const pin = button(pinned.has(item.id) ? 'Odepnij wiadomość' : 'Przypnij wiadomość', () => {
@@ -747,7 +814,7 @@
       pin.textContent = pinned.has(item.id) ? 'Odepnij wiadomość' : 'Przypnij wiadomość';
       if (tab === 'mail') render();
     });
-    details.append(pin);
+    if (folder === 'inbox') details.append(pin);
     if (connected) details.append(link('Pełna skrzynka i odpowiedzi', '/action/messages', 'secondary'), contentReminder('mail', item.id));
     if (!connected) {
       item.unread = false;
@@ -758,15 +825,22 @@
     const status = node('p','Wczytuję wiadomość…','detail-line');
     details.append(status);
     try {
-      const result = await call('/api/message?id=' + encodeURIComponent(item.id));
+      const result = await call('/api/message?' + new URLSearchParams({id:item.id, folder}));
       item.unread = false;
       if (tab === 'mail') render();
       if (!dialog.open || version !== modalVersion) return;
       status.remove();
       body(result.body || item.preview || 'Pusta wiadomość.');
+      if (result.reply) details.append(link('Odpowiedz w Dzwonku', '/action/reply?' +
+        new URLSearchParams({id:item.id,title:item.title || '',sender:item.sender || ''}), 'primary'));
+      for (const receipt of result.receipts || []) line(join([receipt.name, receipt.date ? 'Odczytano ' + receipt.date : 'Nie odczytano']));
       if (result.attachments?.length) {
-        line('Załączniki · ' + result.attachments.join(', '));
-        details.append(link('Otwórz w Librusie', '/action/messages', 'secondary'));
+        line('Załączniki');
+        for (const file of result.attachments) {
+          if (file.id && !folder.startsWith('archive/')) details.append(fileLink(file.name, {kind:'mail',folder,id:item.id,file:file.id}));
+          else line(file.name);
+        }
+        if (folder.startsWith('archive/')) details.append(link('Otwórz załączniki archiwum w Librusie', '/action/messages', 'secondary'));
       }
     } catch (error) {
       if (!dialog.open || version !== modalVersion) return;
@@ -774,6 +848,13 @@
       body(item.preview);
       details.append(link('Otwórz w Librusie', '/action/messages', 'secondary'));
     }
+  }
+
+  window.onMessageSent = () => { chooseMailbox('outbox'); setTab('mail'); };
+
+  function fileLink(name, params) {
+    const label = name || 'Załącznik';
+    return link('Zapisz ' + label, '/action/file?' + new URLSearchParams({...params,name:label}), 'secondary');
   }
 
   function portalLink(label, part = 'diary') {
@@ -932,6 +1013,10 @@
       entry({title:'Wygląd i ustawienia', badge:'⚙', action:settingsPage}),
       entry({title:'Konto', badge:'●', action:accountPage}),
     ], '');
+    if (connected || demo) {
+      section('Dziennik');
+      stack(modules.map(([id,title,meta]) => entry({title,meta,action:() => showModule(id)})), '');
+    }
     if (connected) {
       section('Oficjalna Synergia');
       const modules = node('div', '', 'filters');
@@ -940,6 +1025,66 @@
         portalLink('Zdjęcie do e-legitymacji w aplikacji Librus', 'official'));
       view.append(modules);
     }
+  }
+
+  function showModule(kind) {
+    moduleKind = kind;
+    moduleQuery = '';
+    if (connected) moduleResults.delete(kind);
+    setTab('module');
+  }
+
+  function modulePage() {
+    const [, title, hint] = modules.find(([id]) => id === moduleKind);
+    page(title, hint);
+    const kind = moduleKind;
+    const record = connected ? moduleResults.get(kind) : {items:rows('module-' + kind)};
+    const output = node('div');
+    if (connected && kind === 'excuses') view.append(portalLink('Wyślij e-Usprawiedliwienie w Librusie','excuses'));
+    if (connected && (kind === 'planned' || kind === 'topics')) {
+      view.append(portalLink('Materiały w oficjalnej Synergii', kind));
+    }
+    if (!record) {
+      view.append(node('p','Pobieram dane z Librusa…','notice'));
+      loadModule(kind);
+      return;
+    }
+    if (record.error) {
+      view.append(node('p',emptyText[record.error] || emptyText.network,'notice'),
+        button('Spróbuj ponownie', () => { moduleResults.delete(kind); render(); }));
+      return;
+    }
+    function show(limit = 80) {
+      output.replaceChildren();
+      const matches = record.items.filter(item => lowercase(join([item.title,item.subject,item.description,item.date,item.badge]))
+        .includes(lowercase(moduleQuery).trim())).sort((a,b) => text(b.date).localeCompare(text(a.date)));
+      stack(matches.slice(0,limit).map(item => entry({
+        title:item.title, meta:join([item.subject,formatted(item.date), item.end !== item.date && formatted(item.end)]), badge:item.badge,
+        action:() => {
+          open(item.title);
+          line(join([item.subject,formatted(item.date),item.end !== item.date && formatted(item.end),item.badge]));
+          body(item.description);
+          if (kind === 'files' && connected && item.id) details.append(fileLink(item.title,{kind:'school',id:item.id}));
+          if (connected && (kind === 'topics' || kind === 'planned')) details.append(portalLink('Otwórz materiały w Synergii', kind));
+        }
+      })), 'Brak wpisów w tej sekcji.', output);
+      if (matches.length > limit) output.append(button('Pokaż kolejne wpisy', () => show(limit + 80), 'text-button'));
+    }
+    view.append(searchBox('Szukaj w tej sekcji', moduleQuery, value => { moduleQuery = value; show(); }), output);
+    show();
+  }
+
+  async function loadModule(kind) {
+    if (moduleRequests.has(kind)) return;
+    const token = {};
+    moduleRequests.set(kind, token);
+    let result;
+    try { result = await call('/api/module?' + new URLSearchParams({kind})); }
+    catch (error) { result = {error:error.message}; }
+    if (moduleRequests.get(kind) !== token) return;
+    moduleRequests.delete(kind);
+    moduleResults.set(kind,result);
+    if (tab === 'module' && moduleKind === kind) render();
   }
 
   async function call(path) {
@@ -952,6 +1097,7 @@
 
   function adopt(state) {
     const previousKey = taskStorage();
+    const previousSlot = profileSlot;
     profileSlot = state.slot || profileSlot;
     profiles = state.profiles || profiles;
     connected = state.connected;
@@ -959,8 +1105,15 @@
     fromDisk = state.fromDisk;
     data = connected ? state.data : demo ? window.schoolDemo(today) : null;
     if (previousKey !== taskStorage()) loadTasks();
+    if (previousKey !== taskStorage() || previousSlot !== profileSlot) resetModules();
     applyAppearance();
     $('refresh').hidden = !connected;
+  }
+
+  function resetModules() {
+    moduleResults.clear(); moduleRequests.clear();
+    mailRequest = null; mailResult = null; mailPageNumber = 1;
+    mailbox = 'inbox'; mailQuery = ''; unreadOnly = false;
   }
 
   async function refresh() {
@@ -975,6 +1128,7 @@
       const updated = await call('/api/refresh');
       if (expected !== revision) return;
       adopt(updated);
+      mailResult = null;
       weekError = '';
     } catch (error) {
       if (expected === revision) failure = error.message;
@@ -1038,10 +1192,10 @@
   function render() {
     view.replaceChildren();
     for (const b of $('navigation').querySelectorAll('button')) {
-      if (b.dataset.tab === tab || b.dataset.tab === 'more' && ['timeline','goals','search'].includes(tab)) b.setAttribute('aria-current','page');
+      if (b.dataset.tab === tab || b.dataset.tab === 'more' && ['timeline','goals','search','module'].includes(tab)) b.setAttribute('aria-current','page');
       else b.removeAttribute('aria-current');
     }
-    ({today:todayPage,plan:planPage,grades:gradesPage,events:eventsPage,mail:mailPage,more:morePage,timeline:timelinePage,goals:goalsPage,search:searchPage}[tab])();
+    ({today:todayPage,plan:planPage,grades:gradesPage,events:eventsPage,mail:mailPage,more:morePage,timeline:timelinePage,goals:goalsPage,search:searchPage,module:modulePage}[tab])();
   }
 
   $('navigation').addEventListener('click', event => {
@@ -1054,7 +1208,7 @@
   $('refresh').addEventListener('click', refresh);
   window.handleAppBack = () => {
     if (dialog.open) { dialog.close(); return true; }
-    if (['timeline','goals','search'].includes(tab)) { setTab('more'); return true; }
+    if (['timeline','goals','search','module'].includes(tab)) { setTab('more'); return true; }
     if (tab !== 'today') { setTab('today'); return true; }
     return false;
   };
@@ -1066,6 +1220,7 @@
 
   window.onSchoolSignIn = async () => {
     revision++;
+    resetModules();
     busy = false; failure = ''; weekError = ''; weekTarget = '';
     if (dialog.open) dialog.close();
     try { adopt(await call('/api/state')); } catch { return; }
@@ -1075,6 +1230,7 @@
 
   window.onSchoolSignOut = async slot => {
     revision++;
+    resetModules();
     try {
       for (const key of Object.keys(localStorage)) {
         if (!key.startsWith('school:done:')) continue;

@@ -77,7 +77,7 @@ final class SchoolProfiles {
         var storage = DEFAULT.equals(slot) ? WebStorage.getInstance()
                 : ProfileStore.getInstance().getOrCreateProfile(slot).getWebStorage();
         for (String host : new String[]{SynergiaClient.SYNERGIA, SynergiaClient.MESSAGES, "api.librus.pl",
-                "portal.librus.pl", "konto.librus.pl", "rodzina.librus.pl"}) {
+                "portal.librus.pl", "konto.librus.pl", "rodzina.librus.pl", SynergiaClient.SANDBOX}) {
             storage.deleteOrigin("https://" + host);
         }
     }

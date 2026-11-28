@@ -1,6 +1,8 @@
 package pl.dzwonek.app;
 
 import android.content.Context;
+import android.content.ContentResolver;
+import android.net.Uri;
 import android.content.SharedPreferences;
 import android.webkit.CookieManager;
 
@@ -102,20 +104,66 @@ final class SchoolSession {
         return new JSONObject().put("ok", true).put("days", days).put("offlineEnabled", offlineEnabled());
     }
 
-    synchronized JSONObject message(String id) throws Exception {
+    synchronized JSONObject mailbox(String folder, int page) throws Exception {
         requireConnected();
-        if (snapshot == null || id == null) throw new SynergiaClient.SignInRequired();
+        client.verifyStudent(verifiedId());
+        return client.mailbox(folder, page).put("ok", true);
+    }
+
+    synchronized JSONObject message(String folder, String id) throws Exception {
+        String student = verifiedId();
+        JSONObject message = client.message(folder, id, student);
         var rows = snapshot.optJSONArray("mail");
-        if (rows == null) throw new SynergiaClient.SectionUnavailable();
-        JSONObject item = null;
-        for (int i = 0; i < rows.length(); i++) {
+        if ("inbox".equals(folder) && rows != null) for (int i = 0; i < rows.length(); i++) {
             var row = rows.optJSONObject(i);
-            if (id.equals(SynergiaClient.value(row, "id"))) { item = row; break; }
+            if (id.equals(SynergiaClient.value(row, "id"))) { row.put("unread", false); break; }
         }
-        if (item == null) throw new SynergiaClient.SectionUnavailable();
-        JSONObject message = client.message(id, studentId());
-        item.put("unread", false);
         return message.put("ok", true);
+    }
+
+    synchronized java.util.List<SynergiaClient.Recipients> recipientGroups() throws Exception {
+        client.verifyStudent(verifiedId());
+        return client.recipientGroups();
+    }
+
+    synchronized java.util.List<SynergiaClient.Recipient> recipients(String group) throws Exception {
+        client.verifyStudent(verifiedId());
+        return client.recipients(group);
+    }
+
+    synchronized SynergiaClient.Recipient replyRecipient(String id, String name) throws Exception {
+        client.verifyStudent(verifiedId());
+        return client.replyRecipient(id, name);
+    }
+
+    synchronized void send(String reply, java.util.List<SynergiaClient.Recipient> recipients, String title, String message)
+            throws Exception {
+        client.send(verifiedId(), reply, recipients, title, message);
+    }
+
+    synchronized JSONObject module(String kind) throws Exception {
+        client.verifyStudent(verifiedId());
+        return new JSONObject().put("ok", true).put("items", client.schoolModule(kind));
+    }
+
+    void download(String kind, String folder, String id, String file, ContentResolver resolver, Uri target) throws Exception {
+        String link = null;
+        synchronized (this) {
+            client.verifyStudent(verifiedId());
+            if ("mail".equals(kind)) {
+                link = client.attachmentLink(folder, id, file);
+            } else if (!"school".equals(kind) || id == null || !id.matches("[0-9]{1,18}")) {
+                throw new SynergiaClient.SectionUnavailable();
+            }
+        }
+        if ("mail".equals(kind)) SynergiaClient.downloadSandbox(cookies, link, resolver, target);
+        else client.schoolFile(id, resolver, target);
+    }
+
+    private String verifiedId() throws SynergiaClient.SignInRequired {
+        requireConnected();
+        if (snapshot == null || studentId().isBlank()) throw new SynergiaClient.SignInRequired();
+        return studentId();
     }
 
     synchronized Event event(String id) throws Exception {

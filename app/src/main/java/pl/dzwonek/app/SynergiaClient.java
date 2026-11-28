@@ -24,10 +24,13 @@ import java.util.concurrent.TimeUnit;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.MediaType;
 
 final class SynergiaClient {
     static final String SYNERGIA = "synergia.librus.pl";
     static final String MESSAGES = "wiadomosci.librus.pl";
+    static final String SANDBOX = "sandbox.librus.pl";
     static final String PORTAL = "https://portal.librus.pl/rodzina";
     static final String WEB_MESSAGES = "https://" + SYNERGIA + "/wiadomosci3";
     static final ZoneId POLAND = ZoneId.of("Europe/Warsaw");
@@ -37,11 +40,16 @@ final class SynergiaClient {
             .followSslRedirects(false).connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS).callTimeout(16, TimeUnit.SECONDS).build();
     private static final OkHttpClient FILE_HTTP = HTTP.newBuilder().callTimeout(3, TimeUnit.MINUTES).build();
+    private static final OkHttpClient SEND_HTTP = HTTP.newBuilder().retryOnConnectionFailure(false).build();
 
     record Result(int status, String text) {}
     private record Lookup(long readAt, JSONArray rows) {}
     static final class SignInRequired extends IOException {}
     static final class SectionUnavailable extends IOException {}
+    static final class SendRejected extends IOException {}
+    static final class SendUncertain extends IOException {}
+    static final java.util.Set<String> FOLDERS = java.util.Set.of("inbox", "outbox", "archive/inbox", "archive/outbox",
+            "notes", "alerts", "substitutions", "absences", "justifications", "trash");
     private final Map<String, Lookup> lookups = new HashMap<>();
     private final CookieManager cookies;
     private String principal = "";
@@ -53,7 +61,7 @@ final class SynergiaClient {
     static boolean trustedHost(String host) {
         return host != null && (host.equals(SYNERGIA) || host.equals(MESSAGES)
                 || host.equals("api.librus.pl") || host.equals("portal.librus.pl")
-                || host.equals("konto.librus.pl") || host.equals("rodzina.librus.pl"));
+                || host.equals("konto.librus.pl") || host.equals("rodzina.librus.pl") || host.equals(SANDBOX));
     }
 
     static void saveAttachment(CookieManager cookies, String address, android.content.ContentResolver resolver, android.net.Uri target) throws IOException {
@@ -72,12 +80,7 @@ final class SynergiaClient {
                         && body.contentType().subtype().equalsIgnoreCase("html") && response.header("Content-Disposition") == null)) {
                     throw new IOException("Attachment unavailable");
                 }
-                try (var input = body.byteStream(); var output = resolver.openOutputStream(target, "wt")) {
-                    if (output == null) throw new IOException("Destination unavailable");
-                    byte[] buffer = new byte[64 * 1024];
-                    int size;
-                    while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
-                }
+                writeFile(body, resolver, target);
                 return;
             }
         }
@@ -390,11 +393,19 @@ final class SynergiaClient {
         for (int i = 0; i < rows.length(); i++) {
             var row = rows.optJSONObject(i);
             if (row == null) continue;
+            var files = new JSONArray();
+            var attachments = row.optJSONArray("HomeworkAssigmentFiles");
+            if (attachments != null) for (int j = 0; j < attachments.length(); j++) {
+                var attachment = attachments.optJSONObject(j);
+                String id = value(attachment, "Id");
+                if (id.matches("[0-9]{1,18}")) files.put(new JSONObject().put("id", id).put("name", value(attachment,"Name")));
+            }
             homework.put(new JSONObject().put("id", "h-" + value(row, "Id")).put("title", value(row, "Topic"))
                     .put("description", plain(value(row, "Text"))).put("kind", "Zadanie domowe")
                     .put("subject", subject(lessons.get(ref(row, "Lesson")), subjects))
                     .put("teacher", person(users.get(ref(row, "Teacher")), "FirstName", "LastName"))
-                    .put("date", date(value(row, "DueDate"))).put("time", ""));
+                    .put("date", date(value(row, "DueDate"))).put("time", "").put("attachments", files)
+                    .put("submissionRequired", flag(row,"MustSendAttachFile")));
         }
         return homework;
     }
@@ -476,35 +487,341 @@ final class SynergiaClient {
     }
 
     private JSONArray mail() throws Exception {
-        Object result = mailJson("inbox/messages?limit=30");
+        return mailbox("inbox", 1).getJSONArray("items");
+    }
+
+    synchronized JSONObject mailbox(String folder, int page) throws Exception {
+        if (!FOLDERS.contains(folder) || page < 1 || page > 500) throw new SectionUnavailable();
+        Object result = mailJson(folder + "/messages?limit=30&page=" + page);
         JSONArray data = result instanceof JSONArray rows ? rows : result instanceof JSONObject object ? object.optJSONArray("data") : null;
         if (data == null) throw new IOException("Missing mailbox");
         var messages = new JSONArray();
+        boolean outgoing = folder.endsWith("outbox");
         for (int i = 0; i < data.length(); i++) {
             var row = data.optJSONObject(i);
             if (row == null) continue;
-            String name = value(row, "senderName");
-            if (name.isBlank()) name = person(row, "senderFirstName", "senderLastName");
+            String prefix = outgoing ? "receiver" : "sender";
+            String name = value(row, prefix + "Name");
+            if (name.isBlank()) name = person(row, prefix + "FirstName", prefix + "LastName");
             messages.put(new JSONObject().put("id", value(row, "messageId")).put("sender", name)
+                    .put("folder", folder)
                     .put("title", plain(maybeBase64(value(row, "topic")))).put("preview", decodeMessage(value(row, "content")))
-                    .put("date", date(value(row, "sendDate"))).put("unread", value(row, "readDate").isBlank())
+                    .put("date", date(value(row, "sendDate"))).put("unread", !outgoing && value(row, "readDate").isBlank())
                     .put("attachment", flag(row, "isAnyFileAttached")));
         }
-        return messages;
+        int total = result instanceof JSONObject envelope ? envelope.optInt("total", -1) : -1;
+        return new JSONObject().put("items", messages).put("more", total >= 0 ? page * 30 < total : data.length() == 30);
     }
 
-    synchronized JSONObject message(String id, String studentId) throws Exception {
-        if (!id.matches("[A-Za-z0-9_-]{1,120}") || !identity().getString("id").equals(studentId)) throw new SignInRequired();
-        Object result = mailJson("inbox/messages/" + id);
+    private JSONObject fullMessage(String folder, String id) throws Exception {
+        if (!FOLDERS.contains(folder) || id == null || !id.matches("[A-Za-z0-9_-]{1,120}")) throw new SectionUnavailable();
+        Object result = mailJson(folder + "/messages/" + id);
         JSONObject row = result instanceof JSONObject object ? object.optJSONObject("data") : null;
         if (row == null) throw new IOException("Missing message");
+        return row;
+    }
+
+    synchronized JSONObject message(String folder, String id, String studentId) throws Exception {
+        verifyStudent(studentId);
+        var row = fullMessage(folder, id);
         var names = new JSONArray();
         var attachments = row.optJSONArray("attachments");
         if (attachments != null) for (int i = 0; i < attachments.length(); i++) {
             var item = attachments.optJSONObject(i);
-            if (item != null) names.put(value(item, "filename"));
+            if (item != null) names.put(new JSONObject().put("name", value(item, "filename")).put("id", value(item, "id")));
         }
-        return new JSONObject().put("body", decodeMessage(value(row, "Message"))).put("attachments", names);
+        var receipts = new JSONArray();
+        var recipients = row.optJSONArray("receivers");
+        if (recipients != null) for (int i = 0; i < recipients.length(); i++) {
+            var recipient = recipients.optJSONObject(i);
+            if (recipient != null) receipts.put(new JSONObject().put("name", person(recipient, "firstName", "lastName"))
+                    .put("date", value(recipient, "readed")));
+        }
+        return new JSONObject().put("body", decodeMessage(value(row, "Message"))).put("attachments", names)
+                .put("receipts", receipts).put("reply", "inbox".equals(folder) && canReply(row));
+    }
+
+    private static boolean canReply(JSONObject message) {
+        return !flag(message, "noReply") && !flag(message, "isMessageWithdrawn") && !value(message, "senderId").isBlank();
+    }
+
+    void verifyStudent(String studentId) throws Exception {
+        if (!identity().getString("id").equals(studentId)) throw new SignInRequired();
+    }
+
+    record Recipient(String id, String name, String availability) {
+        @Override public String toString() { return name + (availability.isEmpty() ? "" : " · " + availability); }
+    }
+    record Recipients(String id, String name) {
+        @Override public String toString() { return name; }
+    }
+
+    synchronized java.util.List<Recipients> recipientGroups() throws Exception {
+        Object response = mailJson("receivers/types?includeClass=true");
+        var outer = response instanceof JSONObject object ? object.optJSONObject("data") : null;
+        var rows = outer == null ? null : outer.optJSONArray("list");
+        if (rows == null) throw new SectionUnavailable();
+        var groups = new java.util.ArrayList<Recipients>();
+        for (int i = 0; i < rows.length(); i++) {
+            var group = rows.optJSONObject(i);
+            String id = value(group, "id");
+            if (id.matches("[a-zA-Z0-9_-]{1,60}")) groups.add(new Recipients(id, value(group,"name")));
+        }
+        return groups;
+    }
+
+    synchronized java.util.List<Recipient> recipients(String group) throws Exception {
+        if (group == null || !group.matches("[a-zA-Z0-9_-]{1,60}")) throw new SectionUnavailable();
+        Object response = mailJson("receivers/groups/school-employees?receiverType=" + group);
+        var rows = response instanceof JSONObject object ? object.optJSONArray("receivers") : null;
+        if (rows == null) throw new SectionUnavailable();
+        var result = new java.util.ArrayList<Recipient>();
+        for (int i = 0; i < rows.length(); i++) {
+            var entry = rows.optJSONObject(i);
+            String id = value(entry, "accountId"), label = value(entry, "label");
+            var status = entry == null ? null : entry.optJSONObject("availabilityStatus");
+            String availability = status != null && status.has("isAvailable") && !flag(status,"isAvailable")
+                    ? "niedostępny" : "";
+            if (!id.isBlank() && !label.isBlank()) result.add(new Recipient(id, label, availability));
+        }
+        return result;
+    }
+
+    synchronized Recipient replyRecipient(String id, String fallback) throws Exception {
+        var row = fullMessage("inbox", id);
+        if (!canReply(row)) throw new SectionUnavailable();
+        String name = value(row, "senderName");
+        return new Recipient(value(row, "senderId"), name.isBlank() ? fallback : name, "");
+    }
+
+    synchronized String attachmentLink(String folder, String id, String file) throws Exception {
+        if (folder == null || folder.startsWith("archive/") || file == null || !file.matches("[A-Za-z0-9_-]{1,120}")) {
+            throw new SectionUnavailable();
+        }
+        var attachments = fullMessage(folder, id).optJSONArray("attachments");
+        boolean found = false;
+        if (attachments != null) for (int i = 0; i < attachments.length(); i++) {
+            if (file.equals(value(attachments.optJSONObject(i), "id"))) { found = true; break; }
+        }
+        if (!found) throw new SectionUnavailable();
+        var response = mailJson("attachments/" + file + "/messages/" + id);
+        var row = response instanceof JSONObject object ? object.optJSONObject("data") : null;
+        return sandboxLink(value(row,"downloadLink")).toString();
+    }
+
+    private static HttpUrl sandboxLink(String address) throws IOException {
+        var url = HttpUrl.parse(address);
+        if (url == null || !url.isHttps() || url.port() != 443 || !SANDBOX.equals(url.host())
+                || !url.encodedPath().matches("/GetFile/[A-Za-z0-9._~%+=-]{1,900}/?")
+                || !url.username().isEmpty() || !url.password().isEmpty()) throw new IOException("Invalid download link");
+        return url;
+    }
+
+    static void downloadSandbox(CookieManager cookies, String address, android.content.ContentResolver resolver, android.net.Uri target)
+            throws IOException {
+        var url = sandboxLink(address);
+        try (var response = FILE_HTTP.newCall(authenticatedRequest(cookies, url).build()).execute()) {
+            if (!response.isSuccessful()) throw new IOException("Attachment unavailable");
+            for (String cookie : response.headers("Set-Cookie")) cookies.setCookie(url.toString(), cookie);
+        }
+        var path = url.encodedPath();
+        var file = url.newBuilder().encodedPath(path.endsWith("/") ? path + "get" : path + "/get").build();
+        for (int attempt = 0; attempt < 15; attempt++) {
+            var request = authenticatedRequest(cookies, file).header("Referer", url.toString()).build();
+            try (var response = FILE_HTTP.newCall(request).execute()) {
+                if (!response.isSuccessful() || response.body() == null) throw new IOException("Attachment unavailable");
+                if (response.header("Content-Disposition") != null) {
+                    writeFile(response.body(), resolver, target);
+                    return;
+                }
+                var mime = response.body().contentType();
+                if (mime == null || !"html".equalsIgnoreCase(mime.subtype())) throw new IOException("Missing attachment");
+            }
+            if (attempt == 14) break;
+            try { Thread.sleep(5_000); }
+            catch (InterruptedException stopped) { Thread.currentThread().interrupt(); throw new IOException(stopped); }
+        }
+        throw new IOException("Librus did not prepare the file");
+    }
+
+    private static void writeFile(okhttp3.ResponseBody body, android.content.ContentResolver resolver, android.net.Uri target)
+            throws IOException {
+        if (!"content".equals(target.getScheme())) throw new IOException("Invalid target");
+        try (var input = body.byteStream(); var output = resolver.openOutputStream(target, "wt")) {
+            if (output == null) throw new IOException("Destination unavailable");
+            byte[] buffer = new byte[64 * 1024];
+            int size;
+            while ((size = input.read(buffer)) != -1) output.write(buffer, 0, size);
+        }
+    }
+
+    void schoolFile(String id, android.content.ContentResolver resolver, android.net.Uri target) throws IOException {
+        var address = HttpUrl.parse("https://" + SYNERGIA + "/pliki_szkoly/pobierz/" + id);
+        try (var response = FILE_HTTP.newCall(authenticatedRequest(cookies, address).build()).execute()) {
+            String next = response.header("Location");
+            if (response.isRedirect() && next != null) {
+                var redirect = address.resolve(next);
+                if (redirect == null || !SANDBOX.equals(redirect.host())) throw new IOException("Invalid file redirect");
+                downloadSandbox(cookies, redirect.toString(), resolver, target);
+            } else {
+                if (!response.isSuccessful() || response.body() == null || response.header("Content-Disposition") == null
+                        || !"content".equals(target.getScheme())) throw new IOException("School file unavailable");
+                writeFile(response.body(), resolver, target);
+            }
+        }
+    }
+
+    private static String firstValue(JSONObject row, String... keys) {
+        for (String key : keys) {
+            String result = value(row,key);
+            if (!result.isBlank()) return result;
+        }
+        return "";
+    }
+
+    synchronized JSONArray schoolModule(String kind) throws Exception {
+        JSONArray raw = switch (kind) {
+            case "excuses" -> array("Justifications", "data");
+            case "topics" -> array("Realizations", "Realizations");
+            case "planned" -> {
+                var planned = object(get(API + "PlannedLessons", false));
+                var items = planned.optJSONArray("Realizations");
+                if (items == null) items = planned.optJSONArray("PlannedLessons");
+                if (items == null) throw new SectionUnavailable();
+                yield items;
+            }
+            case "files" -> array("SchoolFiles", "Data");
+            case "trips" -> array("SchoolTrips", "Data");
+            case "days" -> array("SchoolFreeDays", "SchoolFreeDays");
+            case "conferences" -> array("ParentTeacherConferences", "ParentTeacherConferences");
+            case "library" -> array("EbiblioLendings", "lendings");
+            case "points" -> array("PointGrades", "Grades");
+            case "descriptive" -> array("DescriptiveGrades", "Grades");
+            case "behaviour" -> array("BehaviourGrades/Points", "Grades");
+            default -> throw new SectionUnavailable();
+        };
+        var results = new JSONArray();
+        if (raw.length() == 0) return results;
+        var subjects = java.util.Set.of("points","descriptive","topics","planned").contains(kind)
+                ? index(lookup("Subjects","Subjects")) : Map.<String, JSONObject>of();
+        var lessons = kind.equals("topics") || kind.equals("planned") ? index(lookup("Lessons","Lessons")) : Map.<String, JSONObject>of();
+        var categories = switch (kind) {
+            case "points" -> index(lookup("PointGrades/Categories","Categories"));
+            case "descriptive" -> index(lookup("DescriptiveGrades/Skills","Skills"));
+            case "behaviour" -> index(lookup("BehaviourGrades/Types","Types"));
+            default -> Map.<String, JSONObject>of();
+        };
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject row = raw.optJSONObject(i);
+            if (row == null) continue;
+            String id = firstValue(row, "id","Id","identifier");
+            String title = "", subject = "", description = "", badge = "", end = "";
+            String start = date(firstValue(row, "Date","AddDate","addedOnDate","lendedAt","termFrom","DateFrom","dateFrom","postDate"));
+            switch (kind) {
+                case "topics", "planned" -> {
+                    title = plain(firstValue(row,"Topic","Title","Name"));
+                    subject = subject(lessons.get(ref(row,"Lesson")), subjects);
+                    description = plain(firstValue(row,"Content","Description","Text"));
+                    badge = value(row,"LessonNo");
+                }
+                case "excuses" -> {
+                    title = switch (value(row,"justificationStatus")) {
+                        case "accept", "accepted" -> "Zaakceptowane";
+                        case "reject", "rejected" -> "Odrzucone";
+                        case "pending", "awaiting", "waiting" -> "Oczekuje";
+                        default -> "Usprawiedliwienie";
+                    };
+                    description = plain(value(row,"messageFromParent"));
+                    end = date(value(row,"dateTo"));
+                    var entries = row.optJSONArray("lessons");
+                    if (entries != null && entries.length() > 0) {
+                        var dates = new java.util.ArrayList<String>();
+                        for (int n = 0; n < entries.length(); n++) {
+                            var lesson = entries.optJSONObject(n);
+                            dates.add(value(lesson,"date") + " · lekcja " + value(lesson,"number"));
+                        }
+                        description = (description + "\n\n" + String.join("\n", dates)).strip();
+                    }
+                }
+                case "files" -> title = value(row,"displayName");
+                case "trips" -> {
+                    title = value(row,"destination");
+                    subject = value(row,"locomotion");
+                    description = plain(value(row,"route"));
+                    end = date(value(row,"termTo"));
+                }
+                case "days" -> { title = value(row,"Name"); end = date(value(row,"DateTo")); }
+                case "conferences" -> { title = plain(value(row,"Topic")); badge = time(value(row,"Time")); }
+                case "library" -> { title = value(row,"title"); subject = value(row,"author"); }
+                case "points", "descriptive", "behaviour" -> {
+                    var category = categories.get(ref(row, kind.equals("points") ? "Category" : kind.equals("descriptive") ? "Skill" : "BehaviourGrade"));
+                    title = kind.equals("behaviour") ? "Zachowanie" : subject(row, subjects);
+                    subject = value(category,"Name");
+                    badge = switch (kind) {
+                        case "points" -> firstValue(row,"GradeValue","Grade") + (value(category,"ValueTo").isEmpty() ? "" : "/" + value(category,"ValueTo"));
+                        case "descriptive" -> firstValue(row,"Map","RealGradeValue");
+                        default -> firstValue(row,"ShortName","Value","Text");
+                    };
+                    if (kind.equals("behaviour") && badge.isBlank()) badge = value(category,"Shortcut");
+                }
+            }
+            if (title.isBlank() && badge.isBlank() && description.isBlank()) continue;
+            results.put(new JSONObject().put("id",id).put("title",title).put("subject",subject).put("description",description)
+                    .put("date",start).put("end",end).put("badge",badge));
+        }
+        return results;
+    }
+
+    synchronized void send(String student, String replyId, java.util.List<Recipient> recipients, String subject, String message)
+            throws Exception {
+        verifyStudent(student);
+        mailJson("me");
+        var receivers = new JSONArray();
+        String path = "messages";
+        if (replyId != null) {
+            if (!replyId.matches("[0-9]{1,15}") || recipients.size() != 1) throw new SendRejected();
+            var sender = replyRecipient(replyId, "");
+            if (!sender.id().equals(recipients.get(0).id())) throw new SendRejected();
+            path += "/reply";
+        }
+        if (recipients.isEmpty() || recipients.size() > 30 || subject.isBlank() || subject.length() > 220
+                || message.isBlank() || message.length() > 12000) throw new SendRejected();
+        for (var receiver : recipients) receivers.put(new JSONObject().put("accountId", receiver.id()));
+        var payload = new JSONObject().put("receivers", new JSONObject().put("schoolReceivers", receivers))
+                .put("topic", encode(subject)).put("content", encode(escapeMail(message)))
+                .put("storageId", JSONObject.NULL).put("category", "normal");
+        if (replyId != null) payload.put("originalMessageId", Long.parseLong(replyId));
+        var bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+        var body = new RequestBody() {
+            @Override public MediaType contentType() { return MediaType.get("application/json; charset=utf-8"); }
+            @Override public long contentLength() { return bytes.length; }
+            @Override public boolean isOneShot() { return true; }
+            @Override public void writeTo(okio.BufferedSink sink) throws IOException { sink.write(bytes); }
+        };
+        var request = authenticatedRequest(cookies, HttpUrl.parse(MAIL + path))
+                .header("Origin", "https://" + MESSAGES).header("Accept", "application/json")
+                .post(body).build();
+        // A follow-up POST can duplicate a message when the server already accepted it.
+        try (var response = SEND_HTTP.newCall(request).execute()) {
+            if (response.code() >= 400 && response.code() < 500) throw new SendRejected();
+            if (!response.isSuccessful()) throw new SendUncertain();
+            String answer = response.body() == null ? "" : response.peekBody(32768).string().strip();
+            if (!answer.isEmpty() && (!(new JSONTokener(answer).nextValue() instanceof JSONObject json)
+                    || json.has("errors") && !json.isNull("errors"))) throw new SendUncertain();
+        } catch (SendRejected error) {
+            throw error;
+        } catch (Exception error) {
+            throw new SendUncertain();
+        }
+    }
+
+    private static String encode(String value) {
+        return Base64.encodeToString(value.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    }
+
+    static String escapeMail(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;").replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>");
     }
 
     private String subject(JSONObject object, Map<String, JSONObject> subjects) {

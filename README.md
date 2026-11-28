@@ -10,7 +10,7 @@ Aplikacja **od kripuska** na Androida z własnym, mobilnym widokiem dziennika Li
 - Oceny z kategoriami, wagami i komentarzami, filtrowanie po przedmiocie lub semestrze, uwagi i podsumowanie frekwencji.
 - Terminarz sprawdzianów i zadań domowych. Oznaczenie zadania jako zrobionego zapisuje się w Dzwonku.
 - Lokalne przypomnienia o wybranych terminach, dodawanie ich do kalendarza oraz zapis pliku `.ics`. Android może dostarczyć przypomnienie z opóźnieniem wynikającym z ustawień baterii.
-- Podgląd ostatnich 30 wiadomości i ogłoszeń, filtr nieprzeczytanych oraz otwieranie pełnej treści. Otwarcie wiadomości oznacza ją w Librusie jako przeczytaną. Odpowiedzi i załączniki można obsłużyć w skrzynce Librusa.
+- Skrzynka z folderami, wyszukiwaniem w pobranej stronie, filtrem nieprzeczytanych, pełną treścią i lokalnym przypinaniem. Otwarcie odebranej wiadomości oznacza ją w Librusie jako przeczytaną.
 - Opcjonalny, zaszyfrowany podgląd offline planu, ocen, frekwencji i terminów.
 - Dane przykładowe dostępne od pierwszego uruchomienia. Są opisane jako przykład.
 
@@ -25,13 +25,15 @@ Aplikacja **od kripuska** na Androida z własnym, mobilnym widokiem dziennika Li
 | Przypomnienia | Lokalne, z możliwością wyboru daty i godziny, dla terminów, lekcji, wiadomości i ogłoszeń. |
 | Multikonto | Do pięciu osobnych sesji Synergii. Wymaga Android System WebView z obsługą profili. Każde konto loguje się osobno. |
 | Powiadomienia o zmianach | Okresowe sprawdzanie przez Androida co około 30 minut, zależnie od warunków i ustawień urządzenia. Wybór kategorii i opcjonalna cisza 22:00–07:00. Pierwsze sprawdzenie zapisuje stan początkowy. |
-| Skrzynka | Podgląd ostatnich 30 wiadomości, wyszukiwanie i lokalne przypinanie. Pełna skrzynka, wysłane, odpowiedzi i pisanie działają w oknie oficjalnej Synergii. |
-| e-Usprawiedliwienia, odsyłanie prac, materiały lekcji | Oficjalne formularze w oknie Synergii. Wybór plików i pobieranie załączników z obsługiwanych domen Librusa. Dostęp zależy od konta i szkoły. |
+| Skrzynka | Odebrane, wysłane, archiwum i dodatkowe foldery, jeśli szkoła je udostępnia. Formularz nowej wiadomości tekstowej i odpowiedzi, potwierdzenie wysłania, podgląd odczytu oraz zapis załączników bieżących wiadomości. Pełna oficjalna skrzynka obsługuje wysyłkę plików i załączniki archiwalne. |
+| e-Usprawiedliwienia | Statusy i daty w Dzwonku. Oficjalny formularz służy do złożenia usprawiedliwienia. |
+| Zadania i lekcje | Tematy zaplanowanych i przeprowadzonych zajęć, informacja o wymaganym oddaniu pracy, otwieranie załączników do pracy. Oddawanie zadań i materiały lekcji korzystają z oficjalnych stron. |
+| Inne moduły dziennika | Dokumenty szkoły, wycieczki, dni wolne, zebrania, wypożyczenia z biblioteki, oceny punktowe, opisowe i zachowanie w zakładce **Więcej**. Zakres zależy od szkoły i konta. |
 | Wygląd, skórki i awatar | Motyw jasny, ciemny lub systemowy, trzy kolory i awatar przypisany do konta na urządzeniu. |
 | LibrusGO, faktury i zajęcia dodatkowe | Skrót do oficjalnego portalu LibrusGO. Obowiązuje jego logowanie. |
 | e-legitymacja, SMART DODATKI i zakupy | Dzwonek otwiera oficjalną aplikację do przesłania zdjęcia. Zarządzanie usługami jest dostępne przez Konto LIBRUS. |
 
-Dzwonek korzysta z okresowych sprawdzeń. Natychmiastowy push Librusa i synchronizacja ustawień użytkownika w chmurze pozostają funkcjami oficjalnej usługi. Testy demonstracyjne wykorzystują dane fikcyjne. Wysyłanie, odbiór załączników i funkcje zależne od uprawnień szkoły wymagają sprawdzenia na prawdziwym koncie.
+Dzwonek korzysta z okresowych sprawdzeń. Natychmiastowy push Librusa i synchronizacja ustawień użytkownika w chmurze pozostają funkcjami oficjalnej usługi. Interfejs skrzynki i widoki modułów sprawdzono na danych testowych. Wysyłanie, zapis załączników i funkcje zależne od uprawnień szkoły wymagają potwierdzenia na prawdziwym koncie. Gdy serwer nie potwierdzi wysyłki, sprawdź folder **Wysłane** przed ponowną próbą.
 
 W **Oceny → Frekwencja** wybierz okres lub przedmiot. Dzwonek liczy procent z pobranych wpisów i używa klasyfikacji obecności szkoły. Jeżeli w danym zestawieniu są tylko nieobecności albo brakuje typów wpisów, procent pozostaje niedostępny. W **Oceny → Średnie** można porównać średnią prostą i ważoną oraz zmienić wagi w kalkulatorze. Oceny z plusem i minusem są uwzględniane, gdy Librus udostępni skalę szkoły. Wyniki są orientacyjne.
 

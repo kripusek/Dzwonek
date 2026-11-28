@@ -34,9 +34,11 @@ public final class MainActivity extends Activity {
     private static final int LOGIN = 41;
     private static final int REMIND_PERMISSION = 42;
     private static final int SAVE_CALENDAR = 43;
+    private static final int SAVE_ATTACHMENT = 45;
     private static final int UPDATE_PERMISSION = 44;
     static final String OPEN_UPDATES = "pl.dzwonek.app.OPEN_UPDATES";
     private final java.util.concurrent.ExecutorService actions = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ExecutorService files = Executors.newSingleThreadExecutor();
     private WebView browser;
     private volatile SchoolSession session;
     private SchoolProfiles profiles;
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
     private long pendingTime;
     private boolean jumpToEvents;
     private byte[] pendingCalendar;
+    private String[] attachment;
     private boolean[] pendingUpdates;
     private boolean signingOut;
 
@@ -52,7 +55,10 @@ public final class MainActivity extends Activity {
         profiles = new SchoolProfiles(this);
         session = new SchoolSession(this, profiles.active());
         jumpToEvents = "pl.dzwonek.app.OPEN_EVENTS".equals(getIntent().getAction());
-        if (state != null) pendingCalendar = state.getByteArray("pending-calendar");
+        if (state != null) {
+            pendingCalendar = state.getByteArray("pending-calendar");
+            attachment = state.getStringArray("pending-attachment");
+        }
         protectSchoolView();
         WebView.setWebContentsDebuggingEnabled(false);
         FrameLayout root = new FrameLayout(this);
@@ -86,6 +92,13 @@ public final class MainActivity extends Activity {
                     }
                     case "/action/profile" -> switchProfile(url.getQueryParameter("id"));
                     case "/action/messages" -> openPortal("messages");
+                    case "/action/compose" -> compose(null, "", "");
+                    case "/action/reply" -> compose(url.getQueryParameter("id"), url.getQueryParameter("title"), url.getQueryParameter("sender"));
+                    case "/action/file" -> chooseAttachment(url);
+                    case "/action/homework-file" -> {
+                        String id = url.getQueryParameter("id");
+                        if (id != null && id.matches("[0-9]{1,18}")) openPortal("homework-file:" + id);
+                    }
                     case "/action/portal" -> openPortal(url.getQueryParameter("part"));
                     case "/action/logout" -> signOut();
                     case "/action/updates" -> updateSettings();
@@ -115,7 +128,9 @@ public final class MainActivity extends Activity {
                 case "/api/state" -> session.state().put("profiles", profiles.state());
                 case "/api/refresh" -> session.refresh();
                 case "/api/week" -> session.week(url.getQueryParameter("start"));
-                case "/api/message" -> session.message(url.getQueryParameter("id"));
+                case "/api/message" -> session.message(url.getQueryParameter("folder"), url.getQueryParameter("id"));
+                case "/api/mailbox" -> session.mailbox(url.getQueryParameter("folder"), Integer.parseInt(url.getQueryParameter("page")));
+                case "/api/module" -> session.module(url.getQueryParameter("kind"));
                 case "/api/offline" -> session.setOffline("1".equals(url.getQueryParameter("enabled")));
                 case "/api/cancel-personal" -> {
                     SchoolReminder.cancel(this, personalTag(url));
@@ -164,6 +179,50 @@ public final class MainActivity extends Activity {
             return;
         }
         startActivity(new Intent(this, LoginActivity.class).putExtra(LoginActivity.SECTION, part).putExtra(LoginActivity.SLOT, session.slot));
+    }
+
+    private void compose(String id, String title, String sender) {
+        var current = session;
+        if (signingOut || !current.connected() || id != null && !id.matches("[0-9]{1,15}")) return;
+        new MailComposer(this, current, actions, () -> !isDestroyed() && session == current && !signingOut,
+                () -> browser.evaluateJavascript("window.onMessageSent && window.onMessageSent()", null))
+                .open(id, title == null ? "" : title.substring(0, Math.min(title.length(), 210)),
+                        sender == null ? "Nadawca wiadomości" : sender.substring(0, Math.min(sender.length(), 180)));
+    }
+
+    private void chooseAttachment(Uri url) {
+        if (signingOut || !session.connected() || attachment != null) return;
+        String name = url.getQueryParameter("name");
+        if (name == null || name.isBlank()) name = "Załącznik";
+        name = name.substring(0, Math.min(name.length(), 140)).replaceAll("[\\p{Cntrl}\\\\/]", "_");
+        attachment = new String[]{session.slot, url.getQueryParameter("kind"), url.getQueryParameter("folder"),
+                url.getQueryParameter("id"), url.getQueryParameter("file")};
+        try {
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, name), SAVE_ATTACHMENT);
+        } catch (ActivityNotFoundException error) {
+            attachment = null;
+            toast("Brak aplikacji do zapisywania plików.");
+        }
+    }
+
+    private void saveAttachment(Uri target) {
+        String[] saving = attachment;
+        attachment = null;
+        var current = session;
+        if (target == null || saving == null || saving.length != 5 || !current.slot.equals(saving[0]) || signingOut) return;
+        toast("Pobieram załącznik…");
+        files.execute(() -> {
+            String result;
+            try {
+                current.download(saving[1], saving[2], saving[3], saving[4], getContentResolver(), target);
+                result = "Zapisano załącznik.";
+            } catch (Exception ignored) {
+                result = "Załącznik jest niedostępny. Spróbuj otworzyć go w Librusie.";
+            }
+            String message = result;
+            runOnUiThread(() -> { if (!isDestroyed()) toast(message); });
+        });
     }
 
     private void login(String slot) {
@@ -311,6 +370,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         if (pendingCalendar != null) state.putByteArray("pending-calendar", pendingCalendar);
+        if (attachment != null) state.putStringArray("pending-attachment", attachment);
         super.onSaveInstanceState(state);
     }
 
@@ -416,6 +476,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE_ATTACHMENT) {
+            saveAttachment(result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (request == SAVE_CALENDAR) {
             byte[] content = pendingCalendar;
             pendingCalendar = null;
@@ -494,6 +558,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        files.shutdownNow();
         actions.shutdownNow();
         if (browser != null) {
             ((FrameLayout) browser.getParent()).removeView(browser);
