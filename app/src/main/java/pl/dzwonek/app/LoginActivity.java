@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
@@ -18,6 +19,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -92,17 +94,31 @@ public final class LoginActivity extends Activity {
         card.addView(subtitle);
 
         loginField = inputField("Login", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        loginField.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
         var saved = new CredentialStore(this, slot).read();
         if (saved != null) loginField.setText(saved.login());
         card.addView(loginField, fieldParams(dp(12)));
 
         passwordField = inputField("Hasło", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        passwordField.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
         passwordField.setImeOptions(EditorInfo.IME_ACTION_DONE);
         passwordField.setOnEditorActionListener((view, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE) { signInNative(); return true; }
             return false;
         });
-        card.addView(passwordField, fieldParams(dp(14)));
+        card.addView(passwordField, fieldParams(dp(8)));
+
+        var showPassword = new CheckBox(this);
+        showPassword.setText("Pokaż hasło");
+        showPassword.setTextColor(Color.rgb(86, 98, 89));
+        showPassword.setOnCheckedChangeListener((buttonView, checked) -> {
+            int cursor = passwordField.getSelectionEnd();
+            passwordField.setInputType(InputType.TYPE_CLASS_TEXT | (checked
+                    ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            if (cursor >= 0) passwordField.setSelection(cursor);
+        });
+        card.addView(showPassword, fieldParams(dp(10)));
 
         status = new TextView(this);
         status.setTextColor(Color.rgb(165, 42, 42));
