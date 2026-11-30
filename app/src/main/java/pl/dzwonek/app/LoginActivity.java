@@ -179,7 +179,8 @@ public final class LoginActivity extends Activity {
                 errorMessage = rejected.getMessage();
             } catch (SynergiaClient.WebLoginRequired webNeeded) {
                 needWeb = true;
-            } catch (Exception ignored) {
+            } catch (Exception error) {
+                android.util.Log.w("DzwonekLogin", "Native sign-in failed", error);
                 errorMessage = "Nie udało się połączyć z Librusem. Spróbuj ponownie.";
             }
             var identity = verified;

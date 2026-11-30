@@ -153,7 +153,7 @@ final class SynergiaClient {
         if (login == null || login.isBlank() || password == null || password.isEmpty()) {
             throw new LoginRejected("Podaj login i hasło.");
         }
-        String authStart = "https://api.librus.pl/OAuth/Authorization?client_id=46&response_type=code&scope=mydata";
+        String authStart = "https://" + SYNERGIA + "/loguj/portalRodzina";
         String authPost = "https://api.librus.pl/OAuth/Authorization?client_id=46";
         Result init = get(authStart, true);
         if (init.status() != 200) throw new IOException("Authorization init failed");
@@ -176,9 +176,11 @@ final class SynergiaClient {
         JSONObject body;
         try (var response = HTTP.newCall(request.build()).execute()) {
             for (String value : response.headers("Set-Cookie")) cookies.setCookie(authPost, value);
-            if (response.code() != 200 || response.body() == null) throw new IOException("Unexpected login status");
+            if (response.body() == null) throw new IOException("Empty login response: " + response.code());
             String text = response.body().string();
-            if (!(new JSONTokener(text).nextValue() instanceof JSONObject obj)) throw new IOException("Invalid login response");
+            if (!(new JSONTokener(text).nextValue() instanceof JSONObject obj)) {
+                throw new IOException("Invalid login response: " + response.code());
+            }
             body = obj;
         }
         String status = value(body, "status");

@@ -39,9 +39,9 @@ W **Oceny → Frekwencja** wybierz okres lub przedmiot. Dzwonek liczy procent z 
 
 ## Logowanie
 
-Wybierz **Konto → Połącz z Librusem** i zaloguj się do konta Synergia na oficjalnej stronie Librusa. Jeśli po ustawieniu preferencji prywatności zobaczysz stronę rodzinną, wybierz **Formularz**. Po zalogowaniu aplikacja zweryfikuje sesję. Możesz też wybrać **Sprawdź logowanie**.
+Wybierz **Konto → Połącz z Librusem** i wpisz login oraz hasło do konta Synergia bezpośrednio w aplikacji. W razie potrzeby dodatkowego potwierdzenia (np. CAPTCHA lub wymagana zmiana hasła) możesz przejść do logowania przez stronę Librusa.
 
-Dzwonek pobiera dane bezpośrednio z Librusa i korzysta z sesji utworzonej przez oficjalny formularz. Hasło jest wpisywane wyłącznie na stronie Librusa. Dane offline są opcjonalne i obejmują plan, oceny, terminy oraz frekwencję. Opcja **Odłącz konto** usuwa sesję, zapis offline i przypomnienia. Dostępność modułów zależy od szkoły i konta.
+Dzwonek pobiera dane bezpośrednio z Librusa, szyfruje zapisane dane konta na urządzeniu (Android Keystore) i automatycznie odnawia sesję. Dane offline są opcjonalne i obejmują plan, oceny, terminy oraz frekwencję. Opcja **Odłącz konto** usuwa sesję, zapisane dane logowania, zapis offline i przypomnienia. Dostępność modułów zależy od szkoły i konta.
 
 ## APK
 
