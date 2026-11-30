@@ -111,6 +111,9 @@ final class SynergiaClient {
                 String next = response.header("Location");
                 if (follow && response.isRedirect() && next != null) {
                     url = url.resolve(next);
+                    if (url != null && "http".equals(url.scheme()) && trustedHost(url.host()) && url.port() == 80) {
+                        url = url.newBuilder().scheme("https").port(443).build();
+                    }
                     continue;
                 }
                 var content = response.body();
