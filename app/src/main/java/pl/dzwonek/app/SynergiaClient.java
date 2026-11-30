@@ -968,8 +968,21 @@ final class SynergiaClient {
 
     static String plain(String text) {
         if (text.isEmpty()) return "";
-        return Html.fromHtml(text.replaceAll("(?is)<(script|style)\\b[^>]*>.*?</\\1>", ""), Html.FROM_HTML_MODE_COMPACT)
-                .toString().replace('\u00a0', ' ').strip();
+        String cleaned = text.replaceAll("(?is)<(script|style)\\b[^>]*>.*?</\\1>", "")
+                .replace("\r\n", "\n").replace('\r', '\n');
+        if (!cleaned.matches("(?is).*<(?:br|p|div|li|tr|h[1-6]|blockquote)\\b.*")) {
+            cleaned = cleaned.replace("\n", "<br>");
+        } else {
+            cleaned = cleaned.replaceAll("(?is)<li\\b[^>]*>", "<br>• ")
+                    .replaceAll("(?is)</td>\\s*<td\\b[^>]*>", " · ")
+                    .replaceAll("(?is)</tr>", "<br>");
+        }
+        return Html.fromHtml(cleaned, Html.FROM_HTML_MODE_COMPACT)
+                .toString()
+                .replace('\u00a0', ' ')
+                .replaceAll("[ \\t]+\\n", "\n")
+                .replaceAll("\\n{3,}", "\n\n")
+                .strip();
     }
 
     private static String maybeBase64(String original) {

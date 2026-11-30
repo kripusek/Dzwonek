@@ -79,7 +79,8 @@ button.item:active { background:#eaf2e2; }
 .week-name { font-size:13px; font-weight:750; color:var(--muted); text-align:center; flex:1; }
 .text-search { width:100%; min-height:42px; padding:8px 11px; color:var(--ink); background:var(--card); border:1px solid #d2ded0; border-radius:10px; margin-bottom:6px; }
 .block-note { margin-top:10px; color:var(--muted); font-size:12px; }
-.preline { white-space:pre-wrap; overflow-wrap:anywhere; }
+.preline { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5; }
+.preline a { color:var(--green); text-decoration:underline; }
 .detail-line { font-size:13px; color:var(--muted); margin:8px 0; }
 dialog { color:var(--ink); width:min(calc(100% - 30px),490px); padding:16px; max-height:86dvh; border:1px solid #d9e4d6; border-radius:18px; background:var(--bg); }
 dialog::backdrop { background:#14271cb0; }
