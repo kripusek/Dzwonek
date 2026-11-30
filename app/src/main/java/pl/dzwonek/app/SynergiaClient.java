@@ -19,7 +19,10 @@ import java.time.ZoneId;
 import java.time.temporal.TemporalAdjusters;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import okhttp3.FormBody;
 import okhttp3.HttpUrl;
@@ -42,6 +45,12 @@ final class SynergiaClient {
             .readTimeout(12, TimeUnit.SECONDS).callTimeout(16, TimeUnit.SECONDS).build();
     private static final OkHttpClient FILE_HTTP = HTTP.newBuilder().callTimeout(3, TimeUnit.MINUTES).build();
     private static final OkHttpClient SEND_HTTP = HTTP.newBuilder().retryOnConnectionFailure(false).build();
+    private static final OkHttpClient LINK_HTTP = new OkHttpClient.Builder().followRedirects(false)
+            .followSslRedirects(false).connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS).build();
+    private static final Pattern LIBLINK_URL = Pattern.compile("https?://(?:www\\.)?liblink\\.pl/[A-Za-z0-9_/?=&.%-]+", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ANCHOR_TAG = Pattern.compile("(?is)<a\\b[^>]*href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>");
+    private static final Map<String, String> LIBLINK_CACHE = new ConcurrentHashMap<>();
 
     record Result(int status, String text) {}
     private record Lookup(long readAt, JSONArray rows) {}
@@ -980,6 +989,84 @@ final class SynergiaClient {
         int start = value.indexOf("<![CDATA[");
         int end = start < 0 ? -1 : value.indexOf("]]>", start);
         if (start >= 0) value = end < 0 ? value.substring(start + 9) : value.substring(start + 9, end);
-        return plain(value);
+        value = expandAnchors(value);
+        return replaceLiblinks(plain(value));
+    }
+
+    private static String expandAnchors(String html) {
+        Matcher matcher = ANCHOR_TAG.matcher(html);
+        var out = new StringBuffer();
+        while (matcher.find()) {
+            String href = resolveLiblink(matcher.group(1));
+            String label = plain(matcher.group(2));
+            String replacement = label.isEmpty() || label.equalsIgnoreCase(href) || LIBLINK_URL.matcher(label).matches()
+                    ? href
+                    : label + " (" + href + ")";
+            matcher.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    private static String replaceLiblinks(String text) {
+        Matcher matcher = LIBLINK_URL.matcher(text);
+        var out = new StringBuffer();
+        while (matcher.find()) {
+            matcher.appendReplacement(out, Matcher.quoteReplacement(resolveLiblink(matcher.group())));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    private static String resolveLiblink(String raw) {
+        if (raw == null || !LIBLINK_URL.matcher(raw).matches()) return raw == null ? "" : raw;
+        String cached = LIBLINK_CACHE.get(raw);
+        if (cached != null) return cached;
+        HttpUrl url = HttpUrl.parse(raw);
+        if (url == null) return raw;
+        String current = url.toString();
+        for (int hop = 0; hop < 3; hop++) {
+            HttpUrl parsed = HttpUrl.parse(current);
+            if (parsed == null || !"liblink.pl".equalsIgnoreCase(parsed.host()) && !"www.liblink.pl".equalsIgnoreCase(parsed.host())) {
+                LIBLINK_CACHE.put(raw, current);
+                return current;
+            }
+            if (!"https".equals(parsed.scheme())) parsed = parsed.newBuilder().scheme("https").port(443).build();
+            try (var response = LINK_HTTP.newCall(new Request.Builder().url(parsed).get().build()).execute()) {
+                String location = response.header("Location");
+                if (response.isRedirect() && location != null) {
+                    HttpUrl next = parsed.resolve(location);
+                    if (next == null) break;
+                    current = next.toString();
+                    continue;
+                }
+                if (response.isSuccessful() && response.body() != null) {
+                    String body = response.body().string();
+                    String extracted = extractTargetUrl(body);
+                    if (extracted != null) {
+                        LIBLINK_CACHE.put(raw, extracted);
+                        return extracted;
+                    }
+                }
+                break;
+            } catch (Exception ignored) {
+                break;
+            }
+        }
+        return raw;
+    }
+
+    private static String extractTargetUrl(String html) {
+        Matcher link = ANCHOR_TAG.matcher(html);
+        while (link.find()) {
+            String href = link.group(1);
+            if (href.startsWith("http://") || href.startsWith("https://")) {
+                HttpUrl parsed = HttpUrl.parse(href);
+                if (parsed != null && !"liblink.pl".equalsIgnoreCase(parsed.host()) && !"www.liblink.pl".equalsIgnoreCase(parsed.host())) {
+                    return parsed.toString();
+                }
+            }
+        }
+        return null;
     }
 }

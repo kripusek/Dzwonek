@@ -98,6 +98,7 @@ public final class MainActivity extends Activity {
                         if (id != null && id.matches("[0-9]{1,18}")) openPortal("homework-file:" + id);
                     }
                     case "/action/portal" -> openPortal(url.getQueryParameter("part"));
+                    case "/action/external" -> openExternal(url.getQueryParameter("url"));
                     case "/action/logout" -> signOut();
                     case "/action/updates" -> updateSettings();
                     case "/action/reminder" -> withEvent(url, MainActivity.this::reminder);
@@ -153,6 +154,16 @@ public final class MainActivity extends Activity {
             view.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
             return WindowInsets.CONSUMED;
         });
+    }
+
+    private void openExternal(String raw) {
+        if (raw == null || raw.isBlank()) return;
+        Uri target = Uri.parse(raw);
+        String scheme = target.getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return;
+        if (target.getHost() == null || target.getUserInfo() != null) return;
+        try { startActivity(new Intent(Intent.ACTION_VIEW, target)); }
+        catch (ActivityNotFoundException ignored) { toast("Brak przeglądarki do otwarcia linku."); }
     }
 
     private void openPortal(String section) {

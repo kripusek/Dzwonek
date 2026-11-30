@@ -142,7 +142,27 @@
     return version;
   }
   function line(value) { if (value) details.append(node('p', value, 'detail-line')); }
-  function body(value) { if (value) details.append(node('p', value, 'preline')); }
+  function body(value) {
+    if (!value) return;
+    const p = node('p', '', 'preline');
+    const urlPattern = /https?:\/\/[^\s<>()]+/g;
+    let last = 0, match;
+    while ((match = urlPattern.exec(value)) !== null) {
+      let href = match[0];
+      while (/[.,;:!?)]$/.test(href) && (!href.endsWith(')') || href.split('(').length <= href.split(')').length)) {
+        href = href.slice(0, -1);
+      }
+      if (match.index > last) p.append(document.createTextNode(value.slice(last, match.index)));
+      const a = document.createElement('a');
+      a.href = '/action/external?url=' + encodeURIComponent(href);
+      a.textContent = href;
+      p.append(a);
+      last = match.index + href.length;
+      urlPattern.lastIndex = last;
+    }
+    if (last < value.length) p.append(document.createTextNode(value.slice(last)));
+    details.append(p);
+  }
   $('close-dialog').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => { modalVersion++; });
 
