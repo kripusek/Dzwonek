@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import okhttp3.FormBody;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -48,6 +49,10 @@ final class SynergiaClient {
     static final class SectionUnavailable extends IOException {}
     static final class SendRejected extends IOException {}
     static final class SendUncertain extends IOException {}
+    static final class LoginRejected extends IOException {
+        LoginRejected(String message) { super(message); }
+    }
+    static final class WebLoginRequired extends IOException {}
     static final java.util.Set<String> FOLDERS = java.util.Set.of("inbox", "outbox", "archive/inbox", "archive/outbox",
             "notes", "alerts", "substitutions", "absences", "justifications", "trash");
     private final Map<String, Lookup> lookups = new HashMap<>();
@@ -67,7 +72,7 @@ final class SynergiaClient {
     static void saveAttachment(CookieManager cookies, String address, android.content.ContentResolver resolver, android.net.Uri target) throws IOException {
         HttpUrl url = HttpUrl.parse(address);
         if (!"content".equals(target.getScheme())) throw new IOException("Invalid target");
-        for (int hop = 0; hop < 6; hop++) {
+        for (int hop = 0; hop < 8; hop++) {
             var request = authenticatedRequest(cookies, url);
             try (var response = FILE_HTTP.newCall(request.build()).execute()) {
                 String next = response.header("Location");
@@ -98,7 +103,7 @@ final class SynergiaClient {
 
     private Result get(String address, boolean follow) throws IOException {
         HttpUrl url = HttpUrl.parse(address);
-        for (int hop = 0; hop < 6; hop++) {
+        for (int hop = 0; hop < 8; hop++) {
             var request = authenticatedRequest(cookies, url)
                     .header("Accept", "application/json, text/html;q=0.8");
             try (var response = HTTP.newCall(request.build()).execute()) {
@@ -142,6 +147,81 @@ final class SynergiaClient {
         JSONArray rows = body.optJSONArray(key);
         if (rows == null) throw new IOException("Missing resource");
         return rows;
+    }
+
+    synchronized JSONObject signIn(String login, String password) throws Exception {
+        if (login == null || login.isBlank() || password == null || password.isEmpty()) {
+            throw new LoginRejected("Podaj login i hasło.");
+        }
+        String authStart = "https://api.librus.pl/OAuth/Authorization?client_id=46&response_type=code&scope=mydata";
+        String authPost = "https://api.librus.pl/OAuth/Authorization?client_id=46";
+        Result init = get(authStart, true);
+        if (init.status() != 200) throw new IOException("Authorization init failed");
+        var form = new FormBody.Builder()
+                .add("action", "login")
+                .add("login", login.trim())
+                .add("pass", password)
+                .build();
+        HttpUrl postUrl = HttpUrl.parse(authPost);
+        var request = new Request.Builder()
+                .url(postUrl)
+                .post(form)
+                .header("x-baner", banerHeader())
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Origin", "https://api.librus.pl")
+                .header("Referer", authPost)
+                .header("Accept", "application/json, text/javascript, */*; q=0.01");
+        String cookie = cookies.getCookie(authPost);
+        if (cookie != null && !cookie.isBlank()) request.header("Cookie", cookie);
+        JSONObject body;
+        try (var response = HTTP.newCall(request.build()).execute()) {
+            for (String value : response.headers("Set-Cookie")) cookies.setCookie(authPost, value);
+            if (response.code() != 200 || response.body() == null) throw new IOException("Unexpected login status");
+            String text = response.body().string();
+            if (!(new JSONTokener(text).nextValue() instanceof JSONObject obj)) throw new IOException("Invalid login response");
+            body = obj;
+        }
+        String status = value(body, "status");
+        if ("ok".equals(status)) {
+            String goTo = value(body, "goTo");
+            HttpUrl target = goTo.isEmpty() ? null : postUrl.resolve(goTo);
+            if (target == null || !target.isHttps() || target.port() != 443 || !trustedHost(target.host())) {
+                throw new IOException("Invalid redirect target");
+            }
+            get(target.toString(), true);
+            cookies.flush();
+            return identity();
+        }
+        if ("actionRequired".equals(status)) throw new WebLoginRequired();
+        String message = loginError(body);
+        if (message.toLowerCase().contains("captcha")) throw new WebLoginRequired();
+        throw new LoginRejected(message);
+    }
+
+    private static String loginError(JSONObject body) {
+        JSONArray errors = body.optJSONArray("errors");
+        if (errors != null) {
+            for (int i = 0; i < errors.length(); i++) {
+                Object entry = errors.opt(i);
+                if (entry instanceof JSONObject obj) {
+                    String msg = value(obj, "message");
+                    if (!msg.isEmpty()) return msg;
+                } else if (entry instanceof String str && !str.isBlank()) {
+                    return str.strip();
+                }
+            }
+        }
+        return "Nieprawidłowy login lub hasło.";
+    }
+
+    private static String banerHeader() {
+        return shiftChars(Double.toString(Math.random())) + "_" + shiftChars(Long.toString(System.currentTimeMillis()));
+    }
+
+    private static String shiftChars(String value) {
+        var out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) out.append((char) (value.charAt(i) + 20));
+        return out.toString();
     }
 
     synchronized JSONObject identity() throws Exception {

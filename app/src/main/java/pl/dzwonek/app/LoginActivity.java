@@ -4,20 +4,24 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Gravity;
-import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.webkit.WebChromeClient;
-import android.webkit.ValueCallback;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.util.concurrent.Executors;
@@ -34,6 +38,10 @@ public final class LoginActivity extends Activity {
     private WebView web;
     private TextView status;
     private Button verify;
+    private Button submit;
+    private EditText loginField;
+    private EditText passwordField;
+    private FrameLayout root;
     private ValueCallback<Uri[]> fileSelection;
     private String downloadUrl;
     private String slot;
@@ -42,12 +50,161 @@ public final class LoginActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         slot = getIntent().getStringExtra(SLOT);
         if (!SchoolProfiles.extra(slot)) slot = SchoolProfiles.DEFAULT;
         cookies = SchoolProfiles.cookies(slot);
         String section = getIntent().getStringExtra(SECTION);
         portal = section != null;
+        if (state != null) downloadUrl = state.getString("download");
+
+        root = new FrameLayout(this);
+        MainActivity.setupInsets(root);
+        if (portal) showPortal(section);
+        else showNativeLogin();
+        setContentView(root);
+    }
+
+    private void showNativeLogin() {
+        var scroll = new ScrollView(this);
+        scroll.setBackgroundColor(Color.rgb(247, 246, 240));
+        scroll.setFillViewport(true);
+
+        var card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(22), dp(24), dp(22), dp(24));
+
+        var back = button("Wróć", this::finish);
+        var backParams = new LinearLayout.LayoutParams(-2, -2);
+        backParams.bottomMargin = dp(18);
+        card.addView(back, backParams);
+
+        var title = new TextView(this);
+        title.setText("Zaloguj się do dziennika");
+        title.setTextSize(24);
+        title.setTextColor(Color.rgb(25, 36, 28));
+        card.addView(title);
+
+        var subtitle = new TextView(this);
+        subtitle.setText("Wpisz login i hasło do konta Librus Synergia. Konto zostanie bezpiecznie zapisane na urządzeniu.");
+        subtitle.setTextSize(14);
+        subtitle.setTextColor(Color.rgb(86, 98, 89));
+        subtitle.setPadding(0, dp(8), 0, dp(20));
+        card.addView(subtitle);
+
+        loginField = inputField("Login", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        var saved = new CredentialStore(this, slot).read();
+        if (saved != null) loginField.setText(saved.login());
+        card.addView(loginField, fieldParams(dp(12)));
+
+        passwordField = inputField("Hasło", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        passwordField.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        passwordField.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) { signInNative(); return true; }
+            return false;
+        });
+        card.addView(passwordField, fieldParams(dp(14)));
+
+        status = new TextView(this);
+        status.setTextColor(Color.rgb(165, 42, 42));
+        status.setTextSize(14);
+        status.setPadding(0, 0, 0, dp(12));
+        card.addView(status);
+
+        submit = new Button(this);
+        submit.setAllCaps(false);
+        submit.setText("Zaloguj się");
+        submit.setTextSize(16);
+        submit.setTextColor(Color.WHITE);
+        var bg = new GradientDrawable();
+        bg.setColor(Color.rgb(47, 111, 78));
+        bg.setCornerRadius(dp(12));
+        submit.setBackground(bg);
+        submit.setPadding(dp(16), dp(12), dp(16), dp(12));
+        submit.setOnClickListener(view -> signInNative());
+        card.addView(submit, new LinearLayout.LayoutParams(-1, -2));
+
+        var webFallback = button("Zaloguj przez stronę Librusa", () -> showPortal(null));
+        var fallbackParams = new LinearLayout.LayoutParams(-2, -2);
+        fallbackParams.topMargin = dp(16);
+        card.addView(webFallback, fallbackParams);
+
+        scroll.addView(card, new FrameLayout.LayoutParams(-1, -2));
+        root.removeAllViews();
+        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private EditText inputField(String hint, int inputType) {
+        var field = new EditText(this);
+        field.setHint(hint);
+        field.setInputType(inputType);
+        field.setSingleLine(true);
+        field.setTextColor(Color.rgb(25, 36, 28));
+        field.setHintTextColor(Color.rgb(122, 132, 125));
+        field.setPadding(dp(14), dp(12), dp(14), dp(12));
+        var box = new GradientDrawable();
+        box.setColor(Color.WHITE);
+        box.setStroke(dp(1), Color.rgb(206, 212, 204));
+        box.setCornerRadius(dp(12));
+        field.setBackground(box);
+        return field;
+    }
+
+    private LinearLayout.LayoutParams fieldParams(int bottomMargin) {
+        var params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = bottomMargin;
+        return params;
+    }
+
+    private void signInNative() {
+        if (checking || isFinishing() || isDestroyed()) return;
+        String login = loginField.getText().toString().trim();
+        String password = passwordField.getText().toString();
+        if (login.isEmpty() || password.isEmpty()) {
+            status.setTextColor(Color.rgb(165, 42, 42));
+            status.setText("Podaj login i hasło.");
+            return;
+        }
+        checking = true;
+        submit.setEnabled(false);
+        status.setTextColor(Color.rgb(41, 58, 44));
+        status.setText("Loguję do dziennika…");
+        network.execute(() -> {
+            org.json.JSONObject verified = null;
+            String errorMessage = null;
+            boolean needWeb = false;
+            try {
+                verified = new SynergiaClient(cookies).signIn(login, password);
+                new CredentialStore(this, slot).write(login, password);
+            } catch (SynergiaClient.LoginRejected rejected) {
+                errorMessage = rejected.getMessage();
+            } catch (SynergiaClient.WebLoginRequired webNeeded) {
+                needWeb = true;
+            } catch (Exception ignored) {
+                errorMessage = "Nie udało się połączyć z Librusem. Spróbuj ponownie.";
+            }
+            var identity = verified;
+            String error = errorMessage;
+            boolean openWeb = needWeb;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) return;
+                checking = false;
+                submit.setEnabled(true);
+                if (identity != null) {
+                    setResult(RESULT_OK, new Intent().putExtra(SLOT, slot).putExtra(LABEL, identity.optString("name")));
+                    finish();
+                } else if (openWeb) {
+                    showPortal(null);
+                    if (status != null) status.setText("Librus wymaga dodatkowego potwierdzenia na stronie.");
+                } else {
+                    status.setTextColor(Color.rgb(165, 42, 42));
+                    status.setText(error);
+                }
+            });
+        });
+    }
+
+    private void showPortal(String section) {
+        boolean isPortalSection = section != null;
         String home = section == null ? SynergiaClient.PORTAL : switch (section) {
             case "messages" -> SynergiaClient.WEB_MESSAGES;
             case "account" -> "https://konto.librus.pl/";
@@ -56,26 +213,25 @@ public final class LoginActivity extends Activity {
             default -> "https://" + SynergiaClient.SYNERGIA + (section.matches("homework-file:[0-9]{1,18}")
                     ? "/homework/downloadFile/" + section.substring("homework-file:".length()) : "/rodzic/index");
         };
-        if (state != null) downloadUrl = state.getString("download");
-        var root = new FrameLayout(this);
-        MainActivity.setupInsets(root);
         var layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setBackgroundColor(Color.rgb(247, 246, 240));
+        root.removeAllViews();
         root.addView(layout, new FrameLayout.LayoutParams(-1, -1));
+
         var bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(8), 0, dp(8), 0);
         bar.addView(button("Wróć", this::finish));
-        if (!portal) bar.addView(button("Formularz", this::openForm));
-        verify = button(portal ? "Przeładuj" : "Sprawdź logowanie",
-                () -> { if (portal) web.reload(); else confirmSession(); });
+        if (!isPortalSection) bar.addView(button("Formularz", this::openForm));
+        verify = button(isPortalSection ? "Przeładuj" : "Sprawdź logowanie",
+                () -> { if (isPortalSection) web.reload(); else confirmSession(); });
         bar.addView(verify);
         layout.addView(bar);
         status = new TextView(this);
         status.setPadding(dp(15), dp(2), dp(15), dp(10));
         status.setTextColor(Color.rgb(41, 58, 44));
-        status.setText(portal ? "Oficjalny serwis Librus" : "Wpisz login i hasło do Synergii na stronie Librusa.");
+        status.setText(isPortalSection ? "Oficjalny serwis Librus" : "Wpisz login i hasło do Synergii na stronie Librusa.");
         layout.addView(status);
 
         web = new WebView(this);
@@ -91,7 +247,7 @@ public final class LoginActivity extends Activity {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 if (!request.isForMainFrame() || trusted(request.getUrl())) return false;
                 Uri target = request.getUrl();
-                if (portal && request.hasGesture() && "https".equals(target.getScheme())
+                if (isPortalSection && request.hasGesture() && "https".equals(target.getScheme())
                         && target.getHost() != null && target.getUserInfo() == null) {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, target)); }
                     catch (ActivityNotFoundException ignored) { status.setText("Brak przeglądarki do otwarcia linku."); }
@@ -106,7 +262,7 @@ public final class LoginActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 if (url == null || !trusted(Uri.parse(url))) return;
                 Uri page = Uri.parse(url);
-                if (portal) { status.setText(page.getHost()); return; }
+                if (isPortalSection) { status.setText(page.getHost()); return; }
                 if ("portal.librus.pl".equals(page.getHost()) && "/rodzina".equals(page.getPath())) {
                     status.setText("Po ustawieniu preferencji prywatności wybierz „Formularz”.");
                     if (!openedForm) web.postDelayed(() -> {
@@ -125,9 +281,8 @@ public final class LoginActivity extends Activity {
                 if (request.isForMainFrame()) status.setText("Strona Librusa jest chwilowo niedostępna.");
             }
         });
-        if (portal) setupPortalFiles();
+        if (isPortalSection) setupPortalFiles();
         layout.addView(web, new LinearLayout.LayoutParams(-1, 0, 1));
-        setContentView(root);
         web.loadUrl(home);
     }
 
@@ -263,7 +418,7 @@ public final class LoginActivity extends Activity {
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 
     @Override public void onBackPressed() {
-        if (web.canGoBack()) web.goBack();
+        if (web != null && web.canGoBack()) web.goBack();
         else super.onBackPressed();
     }
 

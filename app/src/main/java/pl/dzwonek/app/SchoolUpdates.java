@@ -103,6 +103,12 @@ public final class SchoolUpdates extends JobService {
     private void check(SynergiaClient client, String slot, SharedPreferences values, long revision) {
         String account;
         try { account = client.identity().getString("id"); }
+        catch (SynergiaClient.SignInRequired expired) {
+            var saved = new CredentialStore(this, slot).read();
+            if (saved == null) return;
+            try { account = client.signIn(saved.login(), saved.password()).getString("id"); }
+            catch (Exception ignored) { return; }
+        }
         catch (Exception ignored) { return; }
         var changed = new java.util.ArrayList<String>();
         var fingerprints = new java.util.HashMap<String, Set<String>>();

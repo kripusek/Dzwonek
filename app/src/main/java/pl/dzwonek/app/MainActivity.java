@@ -11,7 +11,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.CalendarContract;
 import android.view.WindowInsets;
-import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -59,7 +58,6 @@ public final class MainActivity extends Activity {
             pendingCalendar = state.getByteArray("pending-calendar");
             attachment = state.getStringArray("pending-attachment");
         }
-        protectSchoolView();
         WebView.setWebContentsDebuggingEnabled(false);
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.rgb(247, 246, 240));
@@ -157,11 +155,6 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void protectSchoolView() {
-        if (session.connected()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-    }
-
     private void openPortal(String section) {
         if (!session.connected()) return;
         String part = section == null ? "" : section;
@@ -234,7 +227,6 @@ public final class MainActivity extends Activity {
         var next = new SchoolSession(this, slot);
         profiles.activate(slot, null);
         session = next;
-        protectSchoolView();
         browser.evaluateJavascript("window.onSchoolSignIn()", null);
     }
 
@@ -257,7 +249,6 @@ public final class MainActivity extends Activity {
                             signingOut = false;
                             if (isDestroyed()) return;
                             if (session == old && SchoolProfiles.extra(old.slot)) session = new SchoolSession(this, SchoolProfiles.DEFAULT);
-                            protectSchoolView();
                             browser.evaluateJavascript("window.onSchoolSignOut(" + JSONObject.quote(old.slot) + ")", null);
                         }));
                     });
@@ -510,7 +501,6 @@ public final class MainActivity extends Activity {
                 if (isDestroyed()) return;
                 profiles.activate(slot, data.getStringExtra(LoginActivity.LABEL));
                 session = next;
-                protectSchoolView();
                 browser.evaluateJavascript("window.onSchoolSignIn()", null);
             });
         });

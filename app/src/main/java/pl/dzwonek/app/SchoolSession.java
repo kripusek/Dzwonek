@@ -17,6 +17,7 @@ final class SchoolSession {
     record Event(String tag, String title, LocalDate date, LocalTime time, String subject) {}
     private final SharedPreferences preferences;
     private final OfflineStore offline;
+    private final CredentialStore credentials;
     private final SynergiaClient client;
     private JSONObject snapshot;
     private boolean connected;
@@ -29,6 +30,7 @@ final class SchoolSession {
         cookies = SchoolProfiles.cookies(slot);
         preferences = preferences(context, slot);
         offline = new OfflineStore(context, slot);
+        credentials = new CredentialStore(context, slot);
         client = new SynergiaClient(cookies);
         connected = preferences.getBoolean("connected", false);
         if (connected && offlineEnabled()) {
@@ -68,12 +70,13 @@ final class SchoolSession {
         fromDisk = false;
         client.reset();
         offline.erase();
+        credentials.erase();
         preferences.edit().clear().apply();
     }
 
     synchronized JSONObject refresh() throws Exception {
         requireConnected();
-        snapshot = client.dashboard(snapshot);
+        snapshot = withReauth(() -> client.dashboard(snapshot));
         fromDisk = false;
         if (offlineEnabled()) writeOrDisable();
         return state();
@@ -87,7 +90,7 @@ final class SchoolSession {
         if (start.getDayOfWeek() != DayOfWeek.MONDAY || start.isBefore(today.minusYears(1))
                 || start.isAfter(today.plusYears(1))) throw new IOException("Invalid week");
         if (snapshot == null) throw new SynergiaClient.SignInRequired();
-        var response = client.week(start);
+        var response = withReauth(() -> client.week(start));
         if (!studentId().equals(response.getString("studentId"))) throw new SynergiaClient.SignInRequired();
         var days = response.getJSONObject("days");
         JSONObject saved = snapshot.optJSONObject("lessons");
@@ -106,13 +109,15 @@ final class SchoolSession {
 
     synchronized JSONObject mailbox(String folder, int page) throws Exception {
         requireConnected();
-        client.verifyStudent(verifiedId());
-        return client.mailbox(folder, page).put("ok", true);
+        return withReauth(() -> {
+            client.verifyStudent(verifiedId());
+            return client.mailbox(folder, page).put("ok", true);
+        });
     }
 
     synchronized JSONObject message(String folder, String id) throws Exception {
         String student = verifiedId();
-        JSONObject message = client.message(folder, id, student);
+        JSONObject message = withReauth(() -> client.message(folder, id, student));
         var rows = snapshot.optJSONArray("mail");
         if ("inbox".equals(folder) && rows != null) for (int i = 0; i < rows.length(); i++) {
             var row = rows.optJSONObject(i);
@@ -122,28 +127,39 @@ final class SchoolSession {
     }
 
     synchronized java.util.List<SynergiaClient.Recipients> recipientGroups() throws Exception {
-        client.verifyStudent(verifiedId());
-        return client.recipientGroups();
+        return withReauth(() -> {
+            client.verifyStudent(verifiedId());
+            return client.recipientGroups();
+        });
     }
 
     synchronized java.util.List<SynergiaClient.Recipient> recipients(String group) throws Exception {
-        client.verifyStudent(verifiedId());
-        return client.recipients(group);
+        return withReauth(() -> {
+            client.verifyStudent(verifiedId());
+            return client.recipients(group);
+        });
     }
 
     synchronized SynergiaClient.Recipient replyRecipient(String id, String name) throws Exception {
-        client.verifyStudent(verifiedId());
-        return client.replyRecipient(id, name);
+        return withReauth(() -> {
+            client.verifyStudent(verifiedId());
+            return client.replyRecipient(id, name);
+        });
     }
 
     synchronized void send(String reply, java.util.List<SynergiaClient.Recipient> recipients, String title, String message)
             throws Exception {
-        client.send(verifiedId(), reply, recipients, title, message);
+        withReauth(() -> {
+            client.send(verifiedId(), reply, recipients, title, message);
+            return null;
+        });
     }
 
     synchronized JSONObject module(String kind) throws Exception {
-        client.verifyStudent(verifiedId());
-        return new JSONObject().put("ok", true).put("items", client.schoolModule(kind));
+        return withReauth(() -> {
+            client.verifyStudent(verifiedId());
+            return new JSONObject().put("ok", true).put("items", client.schoolModule(kind));
+        });
     }
 
     void download(String kind, String folder, String id, String file, ContentResolver resolver, Uri target) throws Exception {
@@ -212,6 +228,23 @@ final class SchoolSession {
         } catch (Exception ignored) {
             offline.erase();
             preferences.edit().putBoolean("offline", false).apply();
+        }
+    }
+
+    @FunctionalInterface private interface CheckedCall<T> { T run() throws Exception; }
+
+    private <T> T withReauth(CheckedCall<T> action) throws Exception {
+        try {
+            return action.run();
+        } catch (SynergiaClient.SignInRequired expired) {
+            var saved = credentials.read();
+            if (saved == null) throw expired;
+            try {
+                client.signIn(saved.login(), saved.password());
+            } catch (SynergiaClient.LoginRejected | SynergiaClient.WebLoginRequired rejected) {
+                throw expired;
+            }
+            return action.run();
         }
     }
 
